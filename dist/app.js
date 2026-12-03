@@ -1,0 +1,1723 @@
+import { CameraScanner, warmBarcodeReader } from "./scanner.js";
+import { readProducts, readReceipts, getProduct, saveProduct, newUncodedProductKey, readRegister, updateRegister, parkRegister, finishRegister, recordReceiptEvent, readProfiles, createProfile, updateProfile, assignDebt, repayDebt, exportShop, restoreShop, getShopRecord, changeShopRecord, westernDigits, productKey, parsePrice } from "./data.js";
+import { balanceDue, profileName, receiptState } from "./ledger.js";
+import { encryptBackup, decryptBackup, downloadFile } from "./backup.js";
+
+const icons = {
+  brand: '<path d="M8 4H4v4m12-4h4v4m0 8v4h-4M4 16v4h4M8 9v6m4-6v6m4-6v6"/>',
+  cart: '<path d="M2 3h3l3 13h11l3-10H6m1 5h13m-9-5 1 10m5-10-1 10"/><circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/>',
+  box: '<path d="M12 3 3.5 7.5v9L12 21l8.5-4.5v-9L12 3ZM3.5 7.5 12 12l8.5-4.5M12 12v9M8 5.1l8.5 4.6"/>',
+  receipt: '<path d="M5 3l2.3 1.4L9.7 3 12 4.4 14.3 3l2.4 1.4L19 3v18l-2.3-1.4-2.4 1.4-2.3-1.4-2.3 1.4-2.4-1.4L5 21V3Zm4 6h6m-6 4h6"/>',
+  scan: '<path d="M8 4H5a1 1 0 0 0-1 1v3m12-4h3a1 1 0 0 1 1 1v3m0 8v3a1 1 0 0 1-1 1h-3m-8 0H5a1 1 0 0 1-1-1v-3m4-6v4m4-4v4m4-4v4"/>',
+  camera: '<path d="M7 7l1.6-3h6.8L17 7h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h3Z"/><circle cx="12" cy="12.5" r="3"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  edit: '<path d="m14.5 5.5 4 4M4 20l4.5-1 11-11a2.8 2.8 0 0 0-4-4l-11 11L4 20Z"/>',
+  back: '<path d="m9 6 6 6-6 6"/>',
+  minus: '<path d="M5 12h14"/>',
+  x: '<path d="m6 6 12 12M18 6 6 18"/>',
+  trash: '<path d="M4 7h16m-14 0 1 13h10l1-13M9 7V4h6v3m-4 4v5m2-5v5"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  "paid-receipt": '<path d="M5 3l2.3 1.4L9.7 3 12 4.4 14.3 3l2.4 1.4L19 3v18l-2.3-1.4-2.4 1.4-2.3-1.4-2.3 1.4-2.4-1.4L5 21V3Zm4 9 2 2 4-4"/>',
+  cash: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M7 12h.01m9.99 0h.01"/>',
+  debt: '<path d="M11 18H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v4M6 11.5h3"/><circle cx="17" cy="16.5" r="4.5"/><path d="M17 14v2.5l1.5 1"/>',
+  person: '<circle cx="12" cy="8" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/>',
+  statistics: '<path d="M4 4v16h16M8 16v-4m4 4V8m4 8v-6"/>',
+  more: '<path d="M5 12h.01m6.99 0h.01m6.99 0h.01" stroke-width="3"/>',
+  bolt: '<path d="m13 2-8 12h6l-1 8 9-12h-6l1-8Z"/>',
+};
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">${icons[name]}</svg>`;
+const hydrate = root => root.querySelectorAll("[data-icon]").forEach(node => { node.innerHTML = icon(node.dataset.icon); });
+const escape = value => String(value).replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
+const displayText = value => escape(westernDigits(value));
+const numbers = new Intl.NumberFormat("ar-PS", { numberingSystem: "latn" });
+const decimals = new Intl.NumberFormat("ar-PS", { numberingSystem: "latn", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const date = new Intl.DateTimeFormat("ar-PS", { dateStyle: "medium", timeStyle: "short", numberingSystem: "latn" });
+const gazaDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Gaza", year: "numeric", month: "2-digit", day: "2-digit" });
+const businessDay = timestamp => {
+  const parts = Object.fromEntries(gazaDate.formatToParts(timestamp).map(part => [part.type, part.value]));
+  return [parts.year, parts.month, parts.day].join("-");
+};
+const money = cents => `<bdi class="money"><span class="currency">₪</span>${decimals.format(cents / 100)}</bdi>`;
+const receiptNumber = id => "#" + String(id).padStart(4, "0");
+const empty = message => `<p class="empty">${message}</p>`;
+
+const paymentMethods = new Map([
+  ["cash", { name: "نقداً" }],
+  ["bank-of-palestine", { name: "بنك فلسطين", logo: "bank-of-palestine.png" }],
+  ["palpay", { name: "بال باي", logo: "palpay.svg" }],
+  ["jawwal-pay", { name: "جوال باي", logo: "jawwal-pay.png" }],
+]);
+
+let view = "sale";
+let products = [];
+let receipts = [];
+let profiles = new Map();
+let selectedProfile;
+let productCameraRequested = false;
+let saving = false;
+let toastTimer;
+let audio;
+let cart = new Map();
+let register;
+const channels = globalThis.BroadcastChannel ? new BroadcastChannel("dukkan-data") : null;
+const dialog = $("#receipt-dialog");
+const productDialog = $("#products-scanner");
+const manualItemDialog = $("#manual-item-dialog");
+const manualItemToggle = $("#manual-item-toggle");
+const manualItemForm = $("#manual-item-form");
+const manualItemError = $(".form-error", manualItemForm);
+const paymentFilter = $("#payment-filter");
+const receiptSearch = $("#receipt-search");
+const recentTabs = [...document.querySelectorAll(".recent-tabs [role=tab]")];
+
+function notify(message, error = false) {
+  clearTimeout(toastTimer);
+  const toast = $("#toast");
+  toast.textContent = westernDigits(message);
+  toast.hidden = false;
+  toast.classList.toggle("error", error);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, error ? 5200 : 3000);
+}
+
+function primeSound() {
+  try {
+    const Audio = window.AudioContext ?? window.webkitAudioContext;
+    if (Audio) {
+      audio ??= new Audio();
+      if (audio.state === "suspended") audio.resume().catch(() => {});
+    }
+  } catch {}
+}
+
+function scanFeedback() {
+  navigator.vibrate?.(35);
+  if (audio?.state !== "running") return;
+  const now = audio.currentTime;
+  const oscillator = audio.createOscillator();
+  const level = audio.createGain();
+  oscillator.frequency.setValueAtTime(740, now);
+  oscillator.frequency.setValueAtTime(1040, now + 0.045);
+  level.gain.setValueAtTime(0.08, now);
+  level.gain.exponentialRampToValueAtTime(0.001, now + 0.115);
+  oscillator.connect(level).connect(audio.destination);
+  oscillator.start(now);
+  oscillator.stop(now + 0.12);
+}
+
+function searchText(text) {
+  return westernDigits(text.trim()).normalize("NFKC").replace(/[أإآٱ]/g, "ا").replace(/\p{M}|ـ/gu, "").toLocaleLowerCase("ar");
+}
+
+function matches(product, query) {
+  const term = searchText(query);
+  return [product.name, product.barcode, ...(product.aliases ?? [])].some(value => searchText(value).includes(term));
+}
+
+function refreshProducts() {
+  return readProducts().then(records => {
+    products = records.sort((a, b) => a.name.localeCompare(b.name, "ar"));
+    renderProducts();
+    renderSaleSearch();
+    renderOverview();
+  }).catch(() => { notify("تعذّر فتح دليل المنتجات على هذا الجهاز.", true); });
+}
+
+function refreshReceipts() {
+  return readReceipts().then(records => {
+    receipts = records.reverse();
+    renderReceipts();
+  }).catch(() => { notify("تعذّر فتح سجل الفواتير على هذا الجهاز.", true); });
+}
+
+function refreshProfiles() {
+  return readProfiles().then(records => {
+    records.sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
+    profiles = new Map(records.map((profile, index) => [profile.id, { ...profile, tone: index % 8 }]));
+    renderDebts();
+    renderReceiptList();
+  }).catch(() => { notify("تعذّر فتح حسابات الديون.", true); });
+}
+
+function showView(next) {
+  if (next === view) return;
+  if (manualItemDialog.open) manualItemDialog.close();
+  if (productDialog.open) productDialog.close();
+  view = next;
+  saleScanner.close();
+  productScanner.close();
+  for (const name of ["sale", "products", "receipts", "debts", "statistics", "accounts"]) $("#"+name+"-view").hidden = name !== next;
+  document.querySelectorAll(".nav [data-view]").forEach(button => {
+    if (button.dataset.view === next) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+  if (next === "statistics" || next === "accounts") $("#nav-more").setAttribute("aria-current", "page");
+  else $("#nav-more").removeAttribute("aria-current");
+  window.scrollTo(0, 0);
+  startVisibleCamera();
+}
+
+function renderCart() {
+  const items = [...cart.values()];
+  const quantity = items.reduce((sum, item) => sum + item.quantity, 0);
+  const total = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const lines = $("#cart-items");
+  const focus = lines.contains(document.activeElement) ? document.activeElement.dataset.step : null;
+  const focusRow = focus ? Number(document.activeElement.closest("[data-row]").dataset.row) : -1;
+  $("#cart-count").textContent = `${numbers.format(quantity)} قطعة`;
+  $("#cart-count").hidden = !quantity;
+  $("#cart-total").innerHTML = money(total);
+  $("#checkout").disabled = !items.length || saving || manualItemDialog.open;
+  $("#checkout-label").textContent = saving ? "جارٍ الحفظ" : "إتمام البيع";
+  $("#clear-cart").disabled = !items.length || saving;
+  $("#clear-cart").hidden = !items.length;
+  manualItemToggle.disabled = saving || !register;
+  const parked = register?.parked.length ?? 0;
+  $("#park-cart").hidden = !items.length;
+  $("#park-cart").disabled = saving || manualItemDialog.open;
+  $("#parked-carts").hidden = !parked;
+  $("#parked-carts").disabled = saving || manualItemDialog.open;
+  $("#parked-carts").textContent = `السلات المعلّقة (${numbers.format(parked)})`;
+  $("#cart-drafts").hidden = !items.length && !parked;
+  lines.innerHTML = items.length ? items.map((item, index) => `
+    <div class="cart-item" data-row="${index}">
+      <div class="item-info"><button class="item-price-button" data-edit-price="${index}" aria-label="تعديل سعر ${displayText(item.name)}" ${saving ? "disabled" : ""}><span>${displayText(item.name)}</span>${icon("edit")}</button><span>${item.grams ? numbers.format(item.grams) + " غ · " + money(item.kilo) + " / كغ" : money(item.price) + " للوحدة"}</span></div>
+      <div class="stepper">
+        <button data-step="1" aria-label="زيادة كمية ${displayText(item.name)}" ${saving ? "disabled" : ""}>${icon("plus")}</button>
+        <span>${numbers.format(item.quantity)}</span>
+        <button data-step="-1" class="${item.quantity === 1 ? "danger" : ""}" aria-label="${item.quantity === 1 ? "إزالة" : "تقليل كمية"} ${displayText(item.name)}" ${saving ? "disabled" : ""}>${icon(item.quantity === 1 ? "trash" : "minus")}</button>
+      </div>
+      <div class="item-sum">${money(item.price * item.quantity)}</div>
+    </div>`).join("") : empty("السلة فارغة");
+  if (focus && !saving) $("[data-row='" + Math.min(focusRow, items.length - 1) + "'] [data-step='" + focus + "']", lines)?.focus();
+}
+
+function applyRegister(next) {
+  if (register && next.version < register.version) return;
+  register = next;
+  cart = new Map(next.active.entries);
+  renderCart();
+}
+
+async function refreshRegister() {
+  try {
+    const response = await readRegister();
+    applyRegister(response.register);
+  } catch {
+    notify("تعذّر فتح السلة المحفوظة.", true);
+  }
+}
+
+async function editCart(edit) {
+  if (!register && !saving) await refreshRegister();
+  if (saving || !register) return false;
+  const saleId = register.active.id;
+  try {
+    const response = await updateRegister(state => {
+      if (state.active.id !== saleId) return;
+      const items = new Map(state.active.entries);
+      const changed = edit(items, state.active);
+      if (!changed) return;
+      state.active.entries = [...items];
+      return true;
+    });
+    applyRegister(response.register);
+    if (response.result) channels?.postMessage("register");
+    else if (response.register.active.id !== saleId) notify("تغيرت السلة. أعد المحاولة.", true);
+    return Boolean(response.result);
+  } catch {
+    notify("تعذّر حفظ تغيير السلة. أعد المحاولة.", true);
+    return false;
+  }
+}
+
+async function addToCart(product) {
+  const added = await editCart((items, sale) => {
+    const key = product.key ?? sale.nextManualKey--;
+    const item = items.get(key);
+    if (item && item.quantity >= 9999) {
+      notify("بلغت الكمية الحد الأقصى لهذا المنتج.", true);
+      return false;
+    }
+    items.set(key, item ? { ...item, quantity: item.quantity + 1 } : { ...product, quantity: 1 });
+    return true;
+  });
+  if (added) notify("أُضيف إلى السلة · " + product.name);
+  return added;
+}
+
+function setManualItemOpen(open) {
+  if (manualItemDialog.open === open) return;
+  if (open) {
+    manualItemDialog.showModal();
+    manualItemForm.elements.price.focus();
+  } else manualItemDialog.close();
+  manualItemError.hidden = true;
+  saleScanner.updatePause();
+  renderCart();
+}
+
+function measuredItem() {
+  const fields = manualItemForm.elements;
+  const tare = fields.tare.value.trim();
+  if (!/^\d{1,8}$/.test(fields.grams.value) || (tare && !/^\d{1,8}$/.test(tare))) return;
+  const grams = Number(fields.grams.value) - Number(tare);
+  const kilo = parsePrice(fields.kilo.value);
+  if (grams <= 0 || kilo === null) return;
+  const price = Math.round(grams * kilo / 1000);
+  if (Number.isSafeInteger(price) && price <= 9999999999) return { grams, kilo, price };
+}
+
+function updateWeightFields() {
+  const fields = manualItemForm.elements;
+  const weighed = fields.weighed.checked;
+  const weightFields = $(".weighed-fields", manualItemForm);
+  weightFields.hidden = !weighed;
+  fields.price.closest(".field").hidden = weighed;
+  fields.price.disabled = weighed;
+  fields.grams.required = fields.kilo.required = weighed;
+  const item = weighed ? measuredItem() : null;
+  $("output", weightFields).textContent = item ? decimals.format(item.price / 100) + " ₪" : "";
+}
+
+function renderProducts() {
+  $("#product-count").textContent = `${numbers.format(products.length)} منتج`;
+  $("#product-count").hidden = !products.length;
+  const query = $("#product-filter").value;
+  const records = products.filter(product => matches(product, query));
+  $("#product-list").innerHTML = records.length ? `
+    <div class="table-wrap"><table><thead><tr><th>المنتج</th><th>السعر</th><th>الإجراء</th></tr></thead>
+    <tbody>${records.map(product => `<tr><td><strong dir="auto">${displayText(product.name)}</strong>${product.barcode ? `<br><bdi class="barcode-text">${displayText(product.barcode)}</bdi>` : ""}</td>
+    <td>${money(product.price)}</td><td><button class="button soft compact" data-edit="${escape(product.key)}">${icon("edit")}تعديل</button></td></tr>`).join("")}</tbody></table></div>` :
+    empty(query ? "لا توجد نتائج" : "لا توجد منتجات");
+}
+
+function renderSaleSearch() {
+  const input = $("#sale-scanner .sale-filter");
+  const results = $("#sale-scanner .sale-results");
+  const query = input.value.trim();
+  results.hidden = !query;
+  if (!query) return;
+  const found = products.filter(product => matches(product, query)).slice(0, 8);
+  results.innerHTML = found.length ? found.map(product => `<button type="button" data-add="${escape(product.key)}"><span class="result-name" dir="auto">${displayText(product.name)}</span>${money(product.price)}${icon("plus")}</button>`).join("") : "<p>لا توجد نتائج</p>";
+}
+
+const methodName = method => paymentMethods.get(method)?.name ?? "تم الدفع";
+const methodOptions = () => [...paymentMethods].map(([method, { name }]) => `<option value="${method}">${name}</option>`).join("");
+
+function receiptPayment(receipt, state = receiptState(receipt)) {
+  if (state.voided) return '<span class="payment-method">ملغاة</span>';
+  if (state.balance < 0) return '<span class="payment-method">مبلغ زائد</span>';
+  if (state.balance === 0) {
+    const names = [...new Set(state.verified.map(payment => methodName(payment.method)))];
+    return `<span class="payment-method">${icon("check")}${state.changeDue ? "باقٍ للزبون" : names.length > 1 ? "دفع مختلط" : names[0] ?? "تم الدفع"}</span>`;
+  }
+  if (receipt.customerId) {
+    return `<button class="button quiet compact debt-receipt-link" data-debt-account="${escape(receipt.customerId)}">${icon("debt")}دين</button>`;
+  }
+  const status = state.pending.length ? "بانتظار التحقق" : state.net ? "مدفوع جزئياً" : "";
+  return `<div class="payment-cell">${status ? `<span class="count">${status}</span>` : ""}<button class="button soft compact payment-button" data-open-payment="${receipt.id}">${icon("cash")}الدفع</button></div>`;
+}
+
+function receiptsTable(records, emptyMessage = "لا توجد فواتير") {
+  if (!records.length) return empty(emptyMessage);
+  return `<div class="table-wrap"><table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الإجمالي</th><th>الدفع</th></tr></thead><tbody>
+  ${records.map(receipt => `<tr><td><button class="button soft compact" data-receipt="${receipt.id}" aria-label="عرض الفاتورة ${receiptNumber(receipt.id)}"><bdi class="receipt-number">${receiptNumber(receipt.id)}</bdi></button></td><td class="receipt-time">${date.format(receipt.created)}</td><td>${money(receiptState(receipt).total)}</td><td>${receiptPayment(receipt)}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+function renderReceiptList() {
+  const filter = paymentFilter.value;
+  const query = westernDigits(receiptSearch.value).trim().toLowerCase();
+  const matched = receipts.map(receipt => ({ receipt, state: receiptState(receipt) })).filter(({ receipt, state }) => {
+    const profile = profiles.get(receipt.customerId);
+    const name = profile ? profileName(profile) : state.credit;
+    const match = !query || [receiptNumber(receipt.id), decimals.format(state.total / 100), date.format(receipt.created), name,
+      ...state.entries.map(payment => payment.reference)].some(value => String(value ?? "").toLowerCase().includes(query));
+    if (!match) return false;
+    if (filter === "all") return true;
+    if (filter === "pending") return state.balance > 0 && !receipt.customerId;
+    if (filter === "paid") return !state.voided && state.balance <= 0;
+    if (filter === "credit") return state.balance > 0 && state.credit;
+    if (filter === "verification") return state.pending.length > 0;
+    return state.entries.some(payment => payment.method === filter && payment.status !== "rejected") ||
+      state.refunds.some(refund => refund.method === filter);
+  });
+  let label = "صافي المدفوع";
+  let total = 0;
+  for (const { state } of matched) {
+    if (filter === "pending" || filter === "credit") total += state.balance;
+    else if (filter === "verification") total += state.pending.reduce((sum, payment) => sum + payment.amount, 0);
+    else if (filter === "all" || filter === "paid") total += state.net;
+    else total += state.verified.reduce((sum, payment) => sum + (payment.method === filter ? payment.amount : 0), 0) -
+      state.refunds.reduce((sum, refund) => sum + (refund.method === filter ? refund.amount : 0), 0);
+  }
+  if (filter === "pending" || filter === "credit") label = "إجمالي المتبقي";
+  if (filter === "verification") label = "قيد التحقق";
+  $("#payment-total-label").textContent = label;
+  $("#payment-total").innerHTML = money(total);
+  $("#receipt-list").innerHTML = receiptsTable(matched.map(entry => entry.receipt), filter === "all" && !query ? "لا توجد فواتير" : "لا توجد فواتير مطابقة");
+}
+
+function renderReceipts() {
+  const waiting = [];
+  const paid = [];
+  for (const receipt of receipts) {
+    const state = receiptState(receipt);
+    if (!state.voided && state.balance <= 0) paid.push(receipt);
+    if (state.balance > 0 && !receipt.customerId) waiting.push(receipt);
+    if (waiting.length >= 4 && paid.length >= 4) break;
+  }
+  $("#waiting-receipts").innerHTML = receiptsTable(waiting.slice(0, 4), "لا توجد فواتير بانتظار الدفع");
+  $("#paid-receipts").innerHTML = receiptsTable(paid.slice(0, 4), "لا توجد فواتير مدفوعة");
+  renderReceiptList();
+  renderDebts();
+  renderOverview();
+}
+
+function selectRecentTab(tab) {
+  for (const button of recentTabs) {
+    const selected = button === tab;
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    document.getElementById(button.getAttribute("aria-controls")).hidden = !selected;
+  }
+}
+
+function renderOverview() {
+  const states = receipts.map(receiptState);
+  const posted = states.filter(state => !state.voided);
+  const sales = posted.reduce((sum, state) => sum + state.total, 0);
+  const paid = states.reduce((sum, state) => sum + state.net, 0);
+  const due = posted.reduce((sum, state) => sum + Math.max(0, state.balance), 0);
+  const card = (label, value) => `<div class="card"><span>${label}</span><strong>${value}</strong></div>`;
+  $("#statistics-summary").innerHTML = [
+    card("الفواتير", numbers.format(posted.length)),
+    card("المنتجات", numbers.format(products.length)),
+    card("فواتير بمتبقي", numbers.format(posted.filter(state => state.balance > 0).length)),
+  ].join("");
+  $("#accounts-summary").innerHTML = [
+    card("إجمالي المبيعات", money(sales)),
+    card("صافي المدفوع", money(paid)),
+    card("إجمالي المتبقي", money(due)),
+  ].join("");
+  $("#account-methods").innerHTML = `<dl class="account-methods">${[...paymentMethods].map(([method, provider]) => {
+    const total = states.reduce((sum, state) => sum +
+      state.verified.reduce((value, payment) => value + (payment.method === method ? payment.amount : 0), 0) -
+      state.refunds.reduce((value, refund) => value + (refund.method === method ? refund.amount : 0), 0), 0);
+    return `<div class="total"><dt>${provider.name}</dt><dd>${money(total)}</dd></div>`;
+  }).join("")}</dl>`;
+}
+
+function openReceiptDialog(content) {
+  dialog.innerHTML = content;
+  if (dialog.open) $("button", dialog).focus();
+  else dialog.showModal();
+  saleScanner.updatePause();
+}
+
+function showParkedCarts() {
+  openReceiptDialog(`<header class="card-head"><h2 class="head-copy" id="receipt-title">السلات المعلّقة</h2>
+    <button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button></header>
+    <div class="payment-options">${register.parked.map(sale => {
+      const items = sale.entries.map(([, item]) => item);
+      const names = items.slice(0, 2).map(item => displayText(item.name)).join("، ");
+      const total = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+      return `<button class="button soft parked-choice" data-resume-sale="${escape(sale.id)}"><span>${names}</span>${money(total)}</button>`;
+    }).join("")}</div>`);
+}
+
+async function switchCart(resumeId) {
+  if (saving || !register || manualItemDialog.open) return;
+  try {
+    const response = await parkRegister(register.active.id, resumeId);
+    applyRegister(response.register);
+    if (!response.result) return;
+    channels?.postMessage("register");
+    if (resumeId && dialog.open) dialog.close();
+    notify(resumeId ? "استؤنفت السلة" : "عُلّقت السلة");
+  } catch {
+    notify("تعذّر تبديل السلة. أعد المحاولة.", true);
+  }
+}
+
+function showPriceOverride(index) {
+  const entry = [...cart.entries()][index];
+  if (!entry || saving) return;
+  const [key, item] = entry;
+  const saleId = register.active.id;
+  openReceiptDialog(`<header class="card-head"><h2 class="head-copy" id="receipt-title">سعر ${displayText(item.name)}</h2>
+    <button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button></header>
+    <form id="cart-price-form" class="ledger-form">${paymentField("price", "السعر في هذه السلة (₪)", (item.price / 100).toFixed(2), true)}
+      <label class="field"><span>السبب (اختياري)</span><input name="reason" maxlength="160"></label>
+      <p class="form-error" role="alert" hidden></p>
+      <button class="button primary" type="submit">حفظ</button>
+    </form>`);
+  const form = $("#cart-price-form");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const price = parsePrice(form.elements.price.value);
+    if (price === null) {
+      $(".form-error", form).textContent = "أدخل سعراً صحيحاً.";
+      $(".form-error", form).hidden = false;
+      return;
+    }
+    const reason = form.elements.reason.value.trim();
+    const changed = await editCart(items => {
+      const current = items.get(key);
+      if (!current || register.active.id !== saleId) return false;
+      items.set(key, { ...current, price, originalPrice: current.originalPrice ?? current.price, priceReason: reason });
+      return true;
+    });
+    if (changed && dialog.contains(form)) dialog.close();
+  };
+}
+
+function showReceipt(receipt) {
+  const state = receiptState(receipt);
+  const balance = state.balance < 0 ? "مبلغ للرد" : "المتبقي";
+  const editButton = (kind, label, paymentId = "") => `<button class="button soft compact" data-ledger-action="${kind}" data-bill="${receipt.id}" data-entry="${paymentId}">${kind === "correct" ? icon("edit") : ""}${label}</button>`;
+  const statuses = { confirmed: "مؤكدة", pending: "بانتظار التحقق", rejected: "ملغاة", reversed: "معكوسة" };
+  const labels = { verify: "تحقق", reject: "إلغاء الانتظار", correct: "تصحيح", reverse: "عكس دفعة", return: "إرجاع صنف", refund: "رد مبلغ", change: "تسليم الباقي", void: "إلغاء الفاتورة" };
+  const controls = state.voided ? "" : [
+    state.total > 0 && editButton("return", labels.return),
+    state.balance < 0 && editButton("refund", labels.refund),
+    state.changeDue > 0 && editButton("change", labels.change),
+    state.net === 0 && !state.pending.length && !state.changeDue && editButton("void", labels.void),
+  ].filter(Boolean).join("");
+  const payments = entries => entries.length ? `<ul class="payment-history">${entries.map(entry => `<li>
+    <div class="total"><strong>${methodName(entry.method)}</strong>${money(entry.amount)}</div>
+    <div class="count">${statuses[entry.status]}${entry.reference ? ` · <bdi>${displayText(entry.reference)}</bdi>` : ""}</div>
+    <div class="receipt-tools">${entry.status === "pending" ? editButton("verify", labels.verify, entry.id) + editButton("reject", labels.reject, entry.id) :
+      entry.status === "confirmed" && !entry.holdChange && !state.voided ? editButton("correct", labels.correct, entry.id) +
+      (entry.method === "cash" ? "" : editButton("reverse", labels.reverse, entry.id)) : ""}</div>
+  </li>`).join("")}</ul>` : "";
+  openReceiptDialog(`<header class="card-head"><span class="heading-icon receipt-emblem">${icon("receipt")}</span>
+    <div class="head-copy"><h2 id="receipt-title">فاتورة <bdi class="receipt-number">${receiptNumber(receipt.id)}</bdi></h2><p>${date.format(receipt.created)}</p></div>
+    <button class="icon-button" data-close title="إغلاق" aria-label="إغلاق">${icon("x")}</button></header>
+    <div class="receipt-body">
+      <div class="total receipt-main-total"><strong>${state.balance ? balance : "الإجمالي"}</strong><strong class="total-value">${money(state.balance ? Math.abs(state.balance) : state.total)}</strong></div>
+      ${state.balance && state.net ? `<div class="receipt-secondary-totals count"><span>الإجمالي ${money(state.total)}</span><span>المدفوع ${money(state.net)}</span></div>` : ""}
+      ${state.changeDue ? `<div class="total"><strong>باقٍ للزبون</strong><strong>${money(state.changeDue)}</strong></div>` : ""}
+      <div class="receipt-payment receipt-quick-actions">${receiptPayment(receipt)}</div>
+      ${payments(state.pending)}
+      <div class="table-wrap"><table><thead><tr><th>المنتج</th><th>الكمية</th><th>السعر</th><th>المجموع</th></tr></thead>
+        <tbody>${receipt.items.map(item => `<tr><td dir="auto">${displayText(item.name)}${item.grams ? `<br><small>${numbers.format(item.grams)} غ · ${money(item.kilo)} / كغ</small>` : ""}</td><td>${numbers.format(item.quantity)}</td><td>${money(item.price)}</td><td>${money(item.price * item.quantity)}</td></tr>`).join("")}</tbody>
+      </table></div>
+      <details class="receipt-extras">
+        <summary>خيارات الفاتورة</summary>
+        <div class="receipt-tools">${controls}<button class="button soft compact" data-share-bill="${receipt.id}">مشاركة الفاتورة</button></div>
+        ${payments(state.entries.filter(entry => entry.status !== "pending"))}
+        ${state.changePayments.length ? `<ul class="payment-history">${state.changePayments.map(entry => `<li>تسليم الباقي · ${methodName(entry.method)} · ${money(entry.amount)}</li>`).join("")}</ul>` : ""}
+        ${receipt.ledger?.some(event => event.reason) ? `<ul class="payment-history">${receipt.ledger.filter(event => event.reason).map(event => `<li>
+          <strong>${labels[event.kind]}${event.amount ? " · " + money(event.amount) : ""}</strong><div>${displayText(event.reason)}</div></li>`).join("")}</ul>` : ""}
+      </details>
+    </div>`);
+}
+
+async function shareReceipt(receipt) {
+  const state = receiptState(receipt);
+  const lines = [
+    "دكّان · فاتورة " + receiptNumber(receipt.id),
+    date.format(receipt.created),
+    ...receipt.items.map(item => westernDigits(item.name) + " × " + numbers.format(item.quantity) + " · ₪" + decimals.format(item.price * item.quantity / 100)),
+    "الإجمالي ₪" + decimals.format(state.total / 100),
+    "المدفوع ₪" + decimals.format(state.net / 100),
+  ];
+  if (state.voided) lines.push("فاتورة ملغاة");
+  else if (state.balance) lines.push((state.balance > 0 ? "المتبقي ₪" : "مبلغ للرد ₪") + decimals.format(Math.abs(state.balance) / 100));
+  if (state.changeDue) lines.push("باقٍ للزبون ₪" + decimals.format(state.changeDue / 100));
+  const text = lines.join("\n");
+  try {
+    if (navigator.share) await navigator.share({ text });
+    else {
+      await navigator.clipboard.writeText(text);
+      notify("تم نسخ الفاتورة");
+    }
+  } catch (error) {
+    if (error.name !== "AbortError") notify("تعذّرت مشاركة الفاتورة.", true);
+  }
+}
+
+function showPayment(receipt) {
+  const state = receiptState(receipt);
+  openReceiptDialog(`<header class="card-head">
+    <div class="head-copy"><h2 id="receipt-title">طريقة الدفع</h2><p><bdi class="receipt-number">${receiptNumber(receipt.id)}</bdi></p></div>
+    <strong class="total-value">${money(state.balance)}</strong>
+    <button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button></header>
+    <div class="payment-options" data-payment-receipt="${receipt.id}">
+      <div class="payment-quick-choices">
+        <button class="button soft" data-payment-method="cash">${icon("cash")}نقداً</button>
+        ${receipt.customerId ? "" : `<button class="button soft" data-payment-method="debt">${icon("debt")}دين</button>`}
+      </div>
+      ${[...paymentMethods].filter(([method]) => method !== "cash").map(([method, { name, logo }]) => `<button class="button soft payment-choice" data-payment-method="${method}"><span class="payment-logo"><img src="./payments/${logo}" alt=""></span>${name}</button>`).join("")}
+    </div>`);
+}
+
+function paymentField(name, label, value = "", required = false) {
+  return `<label class="field"><span>${label}</span><input name="${name}" dir="ltr" inputmode="decimal" maxlength="14" value="${value}" ${required ? "required" : ""}></label>`;
+}
+
+function showLedgerForm(receipt, kind, choice = "") {
+  const state = receiptState(receipt);
+  const version = receipt.ledger?.length ?? 0;
+  const headings = { payment: methodName(choice), verify: "تحقق من الدفعة", reject: "إلغاء الدفعة المعلّقة",
+    correct: "تصحيح طريقة الدفع", reverse: "عكس الدفعة في السجل", return: "إرجاع صنف", refund: "رد مبلغ", change: "تسليم الباقي", void: "إلغاء الفاتورة" };
+  const providerField = `<label class="field"><span>طريقة الدفع</span><select name="method">${methodOptions()}</select></label>`;
+  const referenceField = '<label class="field"><span>مرجع الدفع (اختياري)</span><input name="reference" maxlength="80"></label>';
+  const reasonField = '<label class="field"><span>السبب</span><input name="reason" maxlength="160" required></label>';
+  const cash = kind === "payment" && choice === "cash";
+  const digital = kind === "payment" && !cash;
+  const payment = state.entries.find(entry => entry.id === choice);
+  const returnLines = kind === "return" ? receipt.items.map((item, index) => {
+    const returned = (receipt.ledger ?? []).reduce((sum, entry) => sum + (entry.kind === "return" && entry.lineIndex === index ? entry.quantity : 0), 0);
+    return { name: item.name, price: item.price, index, available: item.quantity - returned };
+  }).filter(item => item.available > 0) : [];
+  const lineField = returnLines.length ? `<label class="field"><span>الصنف</span><select name="lineIndex">
+    <option value="">مبلغ يدوي</option>${returnLines.map(item => `<option value="${item.index}" data-price="${item.price}" data-limit="${item.available}">${displayText(item.name)} (${numbers.format(item.available)})</option>`).join("")}
+    </select></label><label class="field return-quantity" hidden><span>الكمية المعادة</span><input name="quantity" inputmode="numeric" dir="ltr" value="1" maxlength="4"></label>` : "";
+  const fields = {
+    payment: paymentField("amount", "المبلغ (₪)", (state.balance / 100).toFixed(2), true) +
+      (cash ? paymentField("tendered", "النقد المستلم (اختياري)") + '<output class="cash-change"></output><label class="weighed-toggle change-held" hidden><input name="holdChange" type="checkbox"> لم نسلّم الباقي للزبون</label>' : referenceField),
+    verify: referenceField,
+    correct: providerField + reasonField,
+    reverse: reasonField,
+    return: lineField + paymentField("amount", "قيمة الإرجاع (₪)", "", true) + reasonField,
+    refund: paymentField("amount", "المبلغ المُعاد (₪)", (-state.balance / 100).toFixed(2), true) + providerField + reasonField,
+    change: paymentField("amount", "الباقي المُسلّم (₪)", (state.changeDue / 100).toFixed(2), true) + providerField,
+    void: reasonField,
+  };
+  const summary = payment ? payment.amount : state.balance;
+  openReceiptDialog(`<header class="card-head"><div class="head-copy"><h2 id="receipt-title">${headings[kind]}</h2></div>
+    ${summary > 0 ? money(summary) : ""}<button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button></header>
+    <form class="ledger-form" data-bill="${receipt.id}" data-kind="${kind}" data-choice="${escape(choice)}" data-version="${version}">
+      ${fields[kind] ?? ""}
+      <p class="form-error" role="alert" hidden></p>
+      <div class="entry-actions">
+        <button class="button primary" type="submit" value="confirmed">${kind === "payment" || kind === "verify" ? "تأكيد الاستلام" : "حفظ"}</button>
+        ${digital ? '<button class="button soft" type="submit" value="pending">بانتظار التحقق</button>' : ""}
+        <button class="button quiet" type="button" data-receipt="${receipt.id}">رجوع</button>
+      </div>
+    </form>`);
+}
+
+async function confirmPayment(form, status) {
+  const id = Number(form.dataset.bill);
+  const { kind, choice } = form.dataset;
+  const values = new FormData(form);
+  const amount = values.has("amount") ? parsePrice(String(values.get("amount"))) : undefined;
+  const tenderedText = String(values.get("tendered") ?? "").trim();
+  const tendered = tenderedText ? parsePrice(tenderedText) : undefined;
+  const line = values.get("lineIndex");
+  const error = $(".form-error", form);
+  error.hidden = true;
+  if (amount === null || tendered === null || (tendered !== undefined && tendered < amount)) {
+    error.textContent = "أدخل المبلغ الصحيح والنقد المستلم.";
+    error.hidden = false;
+    return;
+  }
+  const buttons = form.querySelectorAll("button");
+  if (form.dataset.saving) return;
+  form.dataset.saving = "yes";
+  buttons.forEach(option => { option.disabled = true; });
+  try {
+    const { receipt, recorded, error: failure } = await recordReceiptEvent(id, {
+      kind, amount, status, method: kind === "payment" ? choice : values.get("method"),
+      paymentId: choice, version: Number(form.dataset.version), reference: values.get("reference"),
+      reason: values.get("reason"), label: values.get("label"), tendered, holdChange: values.has("holdChange"),
+      lineIndex: line ? Number(line) : undefined, quantity: Number(values.get("quantity")),
+    });
+    if (!receipt) throw new Error("Receipt unavailable");
+    receipts = receipts.map(saved => saved.id === id ? receipt : saved);
+    renderReceipts();
+    if (recorded || failure === "changed") {
+      if (recorded) channels?.postMessage("receipts");
+      if (dialog.contains(form)) showReceipt(receipt);
+      notify(recorded ? "تم الحفظ" : "تغيرت الفاتورة. راجع الدفعات.", !recorded);
+    } else {
+      error.textContent = failure === "reference" ? "مرجع الدفع مسجّل مسبقاً." : "تحقق من المبلغ وحالة الفاتورة.";
+      error.hidden = false;
+    }
+  } catch (failure) {
+    error.textContent = failure?.name === "ConstraintError" ? "مرجع الدفع مسجّل على فاتورة أخرى." : "تعذّر الحفظ. أعد المحاولة.";
+    error.hidden = false;
+  } finally {
+    delete form.dataset.saving;
+    buttons.forEach(option => { option.disabled = false; });
+  }
+}
+
+function profileTitle(profile) {
+  return '<bdi dir="' + (!profile.name && profile.phone ? "ltr" : "auto") + '">' + displayText(profileName(profile)) + '</bdi>';
+}
+
+function profileAvatar(profile) {
+  const letters = profile.name.toLocaleUpperCase().match(/\p{L}/gu)?.slice(0, 2).join("") ?? "";
+  return `<span class="debt-avatar" data-tone="${profile.tone}" aria-hidden="true" dir="auto">${letters ? displayText(letters) : icon("person")}</span>`;
+}
+
+function debtAccounts() {
+  const accounts = new Map([...profiles].map(([id, profile]) => [id, { profile, bills: [], balance: 0 }]));
+  for (const receipt of receipts) {
+    const account = accounts.get(receipt.customerId);
+    if (!account) continue;
+    const state = receiptState(receipt);
+    account.bills.push({ receipt, state });
+    account.balance += Math.max(0, state.balance);
+  }
+  return [...accounts.values()].sort((a, b) =>
+    b.balance - a.balance || profileName(a.profile).localeCompare(profileName(b.profile), "ar"));
+}
+
+function debtMatch(profile, query) {
+  const term = searchText(query);
+  const digits = term.replace(/\D/g, "");
+  return !term || searchText(profileName(profile)).includes(term) || searchText(profile.phone).includes(term) ||
+    (digits && !/[^\d+\s()-]/.test(term) && profile.phone.replace(/\D/g, "").includes(digits));
+}
+
+function debtRows(accounts, query, choosing = false) {
+  const matches = accounts.filter(({ profile }) => debtMatch(profile, query));
+  if (!matches.length) return empty(query ? "لا توجد نتائج" : "لا يوجد زبائن");
+  const action = choosing ? "data-assign-debt" : "data-debt-account";
+  return matches.map(({ profile, balance, bills }) => `
+    <button class="debt-row" ${action}="${escape(profile.id)}">
+      ${profileAvatar(profile)}
+      <span class="debt-person"><strong>${profileTitle(profile)}</strong>
+        ${profile.name && profile.phone ? `<bdi class="count" dir="ltr">${displayText(profile.phone)}</bdi>` : ""}</span>
+      <span class="${balance ? "debt-amount" : "count"}">${balance ? money(balance) : bills.length ? "مسدّد" : "لا دين"}</span>
+      ${icon("back")}
+    </button>`).join("");
+}
+
+function debtRepayments(bills) {
+  const groups = new Map();
+  for (const { state } of bills) {
+    for (const payment of state.verified) {
+      if (!payment.repaymentId) continue;
+      const group = groups.get(payment.repaymentId) ?? { ...payment, amount: 0 };
+      group.amount += payment.amount;
+      if (payment.reference) group.reference = payment.reference;
+      groups.set(payment.repaymentId, group);
+    }
+  }
+  return [...groups.values()].sort((a, b) => b.at - a.at);
+}
+
+function renderDebts() {
+  const accounts = debtAccounts();
+  const selected = accounts.find(account => account.profile.id === selectedProfile);
+  const panel = $("#debt-profile");
+  $("#debt-index").hidden = Boolean(selected);
+  panel.hidden = !selected;
+  if (!selected) {
+    $("#debt-total").innerHTML = money(accounts.reduce((total, account) => total + account.balance, 0));
+    $("#debt-list").innerHTML = debtRows(accounts, $("#debt-search").value.trim());
+    return;
+  }
+  const { profile, balance, bills } = selected;
+  const repayments = debtRepayments(bills);
+  const pending = bills.reduce((sum, entry) => sum + entry.state.pending.reduce((value, payment) => value + payment.amount, 0), 0);
+  panel.innerHTML = `
+    <button class="button quiet debt-back" data-debt-back>${icon("back")}كل الزبائن</button>
+    <header class="page-heading receipt-page-heading">
+      <div class="debt-profile-heading">${profileAvatar(profile)}
+        <div class="debt-person"><h1>${profileTitle(profile)}</h1>
+          ${profile.name && profile.phone ? `<bdi class="count" dir="ltr">${displayText(profile.phone)}</bdi>` : ""}</div>
+      </div>
+      <button class="button soft compact" data-edit-debt-profile="${escape(profile.id)}">${icon("edit")}تعديل الزبون</button>
+    </header>
+    <section class="card debt-balance">
+      <div class="total"><strong>المتبقي</strong><strong class="total-value">${money(balance)}</strong></div>
+      ${pending ? `<div class="total count"><span>بانتظار التحقق</span>${money(pending)}</div>` : ""}
+      ${balance ? `<div class="entry-actions">
+        <button class="button primary" data-debt-repay="${escape(profile.id)}" data-full="true">تسديد الكل</button>
+        <button class="button soft" data-debt-repay="${escape(profile.id)}">دفعة جزئية</button>
+      </div>` : bills.length ? '<span class="count">الحساب مسدّد</span>' : ""}
+    </section>
+    <details class="card records debt-history disclosure">
+      <summary>سجل الحساب</summary>
+      <h2 class="debt-history-title">الفواتير</h2>
+      ${bills.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>الفاتورة</th><th>التاريخ</th><th>المتبقي</th></tr></thead>
+        <tbody>${bills.map(({ receipt, state }) => `<tr>
+          <td><button class="button soft compact" data-receipt="${receipt.id}" aria-label="عرض الفاتورة ${receiptNumber(receipt.id)}"><bdi class="receipt-number">${receiptNumber(receipt.id)}</bdi></button></td>
+          <td>${date.format(receipt.created)}</td><td>${state.voided ? "ملغاة" : state.balance > 0 ? money(state.balance) : "مسدّدة"}</td>
+        </tr>`).join("")}</tbody></table></div>` : empty("لا توجد فواتير لهذا الزبون")}
+      ${repayments.length ? `<h2 class="debt-history-title">الدفعات</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>طريقة الدفع</th><th>التاريخ</th><th>المبلغ</th></tr></thead>
+        <tbody>${repayments.map(payment => `<tr><td>${methodName(payment.method)}${payment.reference ? `<br><bdi class="count">${displayText(payment.reference)}</bdi>` : ""}</td>
+          <td>${date.format(payment.at)}</td><td>${money(payment.amount)}</td></tr>`).join("")}</tbody></table></div>
+      ` : ""}
+    </details>`;
+}
+
+function showDebtProfile(id) {
+  if (!profiles.has(id)) return;
+  selectedProfile = id;
+  if (dialog.open) dialog.close();
+  showView("debts");
+  renderDebts();
+  window.scrollTo(0, 0);
+}
+
+function showDebtPicker(receipt) {
+  const version = receipt.ledger?.length ?? 0;
+  openReceiptDialog(`<header class="card-head">
+    <div class="head-copy"><h2 id="receipt-title">إضافة دين</h2><p><bdi class="receipt-number">${receiptNumber(receipt.id)}</bdi></p></div>
+    <strong class="total-value">${money(balanceDue(receipt))}</strong>
+    <button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button>
+    </header><div class="ledger-form" id="debt-picker" data-bill="${receipt.id}" data-version="${version}">
+      <div class="debt-picker-tools">
+        <label class="search">${icon("search")}<input type="search" aria-label="البحث عن حساب دين" placeholder="ابحث بالاسم أو الهاتف"></label>
+        <button class="button soft compact" data-debt-new="${receipt.id}">${icon("plus")}زبون جديد</button>
+      </div>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="debt-picker-results">${debtRows(debtAccounts(), "", true)}</div>
+    </div>`);
+  const search = $("#debt-picker input");
+  search.oninput = () => {
+    if ($("#debt-picker").dataset.saving) return;
+    $(".debt-picker-results").innerHTML = debtRows(debtAccounts(), search.value.trim(), true);
+  };
+}
+
+async function debtTask(panel, task) {
+  if (panel.dataset.saving) return;
+  panel.dataset.saving = "yes";
+  const buttons = panel.querySelectorAll("button");
+  const error = $(".form-error", panel);
+  error.hidden = true;
+  buttons.forEach(button => { button.disabled = true; });
+  try {
+    await task();
+  } catch (failure) {
+    error.textContent = failure?.name === "ConstraintError" ? "مرجع الدفع مسجّل مسبقاً." : "تعذّر الحفظ. أعد المحاولة.";
+    error.hidden = false;
+  } finally {
+    delete panel.dataset.saving;
+    buttons.forEach(button => { button.disabled = false; });
+  }
+}
+
+async function saveDebtAssignment(panel, receiptId, version, customer) {
+  await debtTask(panel, async () => {
+    const result = await assignDebt(receiptId, version, customer);
+    if (!result.receipt) {
+      const error = $(".form-error", panel);
+      error.textContent = "تغيّرت الفاتورة أو أُضيفت إلى دين. افتحها من جديد.";
+      error.hidden = false;
+      await refreshReceipts();
+      return;
+    }
+    channels?.postMessage("profiles");
+    channels?.postMessage("receipts");
+    await Promise.all([refreshProfiles(), refreshReceipts()]);
+    if (dialog.contains(panel)) dialog.close();
+    notify("حُفظ الدين");
+  });
+}
+
+function showProfileForm({ receipt, profile } = {}) {
+  const version = receipt?.ledger?.length ?? 0;
+  const title = profile ? "تعديل الزبون" : "زبون جديد";
+  openReceiptDialog(`<header class="card-head"><h2 class="head-copy" id="receipt-title">${title}</h2>
+    <button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button></header>
+    <form id="debt-profile-form" class="ledger-form">
+      <label class="field"><span>الاسم (اختياري)</span><input name="name" maxlength="80" autocomplete="off" dir="auto" value="${escape(profile?.name ?? "")}"></label>
+      <label class="field"><span>الهاتف (اختياري)</span><input type="tel" name="phone" maxlength="40" autocomplete="off" dir="ltr" value="${escape(profile?.phone ?? "")}"></label>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="entry-actions">
+        <button class="button primary" type="submit">${receipt ? "إضافة الدين" : "حفظ الزبون"}</button>
+        ${receipt ? `<button class="button quiet" type="button" id="debt-picker-return">رجوع</button>` : ""}
+      </div>
+    </form>`);
+  const form = $("#debt-profile-form");
+  if (receipt) $("#debt-picker-return").onclick = () => showDebtPicker(receipt);
+  form.onsubmit = event => {
+    event.preventDefault();
+    const details = { name: form.elements.name.value, phone: form.elements.phone.value };
+    if (receipt) {
+      saveDebtAssignment(form, receipt.id, version, details);
+      return;
+    }
+    debtTask(form, async () => {
+      const saved = profile ? await updateProfile(profile.id, details) : await createProfile(details);
+      if (!saved) throw new Error("Profile unavailable");
+      await refreshProfiles();
+      channels?.postMessage("profiles");
+      if (dialog.contains(form)) showDebtProfile(saved.id);
+      notify("حُفظ حساب الزبون");
+    });
+  };
+}
+
+function showDebtRepayment(id, full) {
+  const account = debtAccounts().find(entry => entry.profile.id === id);
+  if (!account?.balance) return;
+  const { profile, balance, bills } = account;
+  const hasPending = bills.some(entry => entry.state.pending.length);
+  openReceiptDialog(`<header class="card-head">
+    ${profileAvatar(profile)}
+    <div class="head-copy"><h2 id="receipt-title">${full ? "تسديد الكل" : "دفعة جزئية"}</h2><p>${profileTitle(profile)}</p></div>
+    <strong class="total-value">${money(balance)}</strong><button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button>
+    </header><form id="debt-repayment" class="ledger-form">
+      ${full ? "" : paymentField("amount", "المبلغ المستلم (₪)", "", true)}
+      <details class="debt-method disclosure">
+        <summary><span id="debt-method-name">${methodName("cash")}</span><span class="disclosure-action">${icon("edit")}تغيير</span></summary>
+        <label class="field"><span>طريقة الدفع</span><select name="method">${methodOptions()}</select></label>
+        <label class="field" id="debt-reference" hidden><span>مرجع الدفع (اختياري)</span><input name="reference" maxlength="80" dir="auto"></label>
+      </details>
+      ${hasPending ? '<p class="count">تحقّق من الحوالات المعلّقة قبل تسجيل الدفعة.</p>' : ""}
+      <p class="form-error" role="alert" hidden></p>
+      <button class="button primary" type="submit">تأكيد الاستلام</button>
+    </form>`);
+  const form = $("#debt-repayment");
+  if (!full) form.elements.amount.focus();
+  form.elements.method.onchange = () => {
+    const method = form.elements.method.value;
+    $("#debt-method-name").textContent = methodName(method);
+    $("#debt-reference").hidden = method === "cash";
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    const amount = full ? balance : parsePrice(form.elements.amount.value);
+    debtTask(form, async () => {
+      const result = await repayDebt(id, { amount, balance, method: form.elements.method.value, reference: form.elements.reference.value });
+      if (!result.receipts) {
+        const error = $(".form-error", form);
+        error.textContent = result.error === "changed" ? "تغيّر الرصيد. أعد فتح الدفعة." : "أدخل مبلغاً أكبر من صفر ولا يتجاوز الرصيد.";
+        error.hidden = false;
+        await refreshReceipts();
+        return;
+      }
+      channels?.postMessage("receipts");
+      await refreshReceipts();
+      if (dialog.contains(form)) dialog.close();
+      notify(amount === balance ? "سُدّد الدين بالكامل" : "تم تسجيل الدفعة");
+    });
+  };
+}
+
+function showBackup() {
+  openReceiptDialog(`<header class="card-head"><h2 class="head-copy" id="receipt-title">نسخ احتياطي</h2>
+    <button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button></header>
+    <form id="backup-form" class="ledger-form">
+      <label class="field"><span>كلمة مرور النسخة</span><input type="password" name="passphrase" minlength="8" required></label>
+      <label class="field"><span>ملف النسخة للاستعادة</span><input type="file" name="file" accept=".json,application/json"></label>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="entry-actions">
+        <button class="button primary" type="submit" value="export">تنزيل نسخة مشفّرة</button>
+        <button class="button soft" type="submit" value="import">استعادة النسخة</button>
+      </div>
+    </form>`);
+  const form = $("#backup-form");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const importing = event.submitter?.value === "import";
+    const file = form.elements.file.files[0];
+    const error = $(".form-error", form);
+    error.hidden = true;
+    if (importing && !file) {
+      error.textContent = "اختر ملف النسخة أولاً.";
+      error.hidden = false;
+      return;
+    }
+    const buttons = form.querySelectorAll('button[type="submit"]');
+    buttons.forEach(button => { button.disabled = true; });
+    try {
+      const secret = form.elements.passphrase.value;
+      if (importing) {
+        await restoreShop(await decryptBackup(await file.text(), secret));
+        await Promise.all([refreshProducts(), refreshReceipts(), refreshRegister(), refreshProfiles()]);
+        for (const type of ["products", "receipts", "register", "profiles"]) channels?.postMessage(type);
+      } else {
+        const content = await encryptBackup(await exportShop(), secret);
+        downloadFile(content, "dukkan-" + businessDay(Date.now()) + ".json", "application/json");
+      }
+      form.reset();
+      notify(importing ? "تمت استعادة النسخة" : "تم تجهيز النسخة");
+    } catch {
+      error.textContent = importing ? "تعذّرت الاستعادة. تحقق من كلمة المرور والملف أو من تعارض السجلات." : "تعذّر تنزيل النسخة.";
+      error.hidden = false;
+    } finally {
+      buttons.forEach(button => { button.disabled = false; });
+    }
+  };
+}
+
+const defaultShift = key => ({ key, opening: 0, counted: null, movements: [] });
+
+function shiftTotals(day, shift) {
+  const accounts = new Map([...paymentMethods.keys()].map(method => [method, { received: 0, returned: 0, in: 0, out: 0, fee: 0 }]));
+  let sales = 0;
+  let reductions = 0;
+  let due = 0;
+  let pending = 0;
+  let changeDue = 0;
+  for (const receipt of receipts) {
+    const state = receiptState(receipt);
+    if (businessDay(receipt.created) === day) sales += receipt.total;
+    due += Math.max(0, state.balance);
+    pending += state.pending.reduce((sum, entry) => sum + entry.amount, 0);
+    changeDue += state.changeDue;
+    for (const payment of state.entries) {
+      if (payment.status === "confirmed" || payment.status === "reversed") {
+        const account = accounts.get(payment.method);
+        if (account && businessDay(payment.at) === day) account.received += payment.holdChange ? payment.tendered : payment.amount;
+        if (account && payment.reversedAt && businessDay(payment.reversedAt) === day) account.returned += payment.amount;
+      }
+    }
+    for (const refund of state.refunds) {
+      if (businessDay(refund.at) === day) accounts.get(refund.method).returned += refund.amount;
+    }
+    for (const change of state.changePayments) {
+      if (businessDay(change.at) === day) accounts.get(change.method).returned += change.amount;
+    }
+    let value = receipt.total;
+    for (const event of receipt.ledger ?? []) {
+      if (event.kind !== "return" && event.kind !== "void") continue;
+      const amount = event.kind === "return" ? event.amount : value;
+      if (businessDay(event.at) === day) reductions += amount;
+      value -= amount;
+    }
+  }
+  for (const move of shift.movements) accounts.get(move.method)[move.kind] += move.amount;
+  const cash = accounts.get("cash");
+  const expected = shift.opening + cash.received - cash.returned + cash.in - cash.out - cash.fee;
+  return { sales, reductions, due, pending, changeDue, accounts, expected };
+}
+
+async function showShift(day = businessDay(Date.now())) {
+  const key = "shift:" + day;
+  try {
+    const shift = await getShopRecord(key) ?? defaultShift(key);
+    const report = shiftTotals(day, shift);
+    const totals = [
+      ["المبيعات", report.sales], ["المرتجعات والإلغاءات", report.reductions],
+      ["متبقي كل الفواتير", report.due], ["قيد التحقق", report.pending], ["باقي الزبائن", report.changeDue], ["النقد المتوقع", report.expected],
+    ];
+    if (shift.counted !== null) totals.push(["فرق الصندوق", shift.counted - report.expected]);
+    openReceiptDialog(`<header class="card-head"><h2 class="head-copy" id="receipt-title">الوردية</h2>
+      <button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button></header>
+      <div class="ledger-form">
+        <label class="field"><span>اليوم</span><input id="shift-date" type="date" dir="ltr" value="${day}"></label>
+        ${totals.map(([label, amount]) => `<div class="total"><span>${label}</span>${money(amount)}</div>`).join("")}
+        <div class="table-wrap"><table><thead><tr><th>الحساب</th><th>مستلم</th><th>مُعاد</th><th>عمولة</th><th>الصافي</th></tr></thead>
+        <tbody>${[...report.accounts].map(([method, account]) => `<tr><td>${methodName(method)}</td><td>${money(account.received)}</td><td>${money(account.returned)}</td><td>${money(account.fee)}</td><td>${money(account.received - account.returned + account.in - account.out - account.fee)}</td></tr>`).join("")}</tbody></table></div>
+        <form id="shift-balances" class="shift-form">
+          ${paymentField("opening", "رصيد افتتاح الصندوق (₪)", (shift.opening / 100).toFixed(2), true)}
+          ${paymentField("counted", "النقد المعدود (₪)", shift.counted === null ? "" : (shift.counted / 100).toFixed(2))}
+          <button class="button soft" type="submit">حفظ الرصيد</button>
+        </form>
+        <form id="shift-movement" class="shift-form">
+          <label class="field"><span>حركة الصندوق أو الحساب</span><select name="kind"><option value="out">صرف</option><option value="in">إيداع</option><option value="fee">عمولة</option></select></label>
+          <label class="field"><span>الحساب</span><select name="method">${methodOptions()}</select></label>
+          ${paymentField("amount", "المبلغ (₪)", "", true)}
+          <label class="field"><span>السبب</span><input name="reason" maxlength="160" required></label>
+          <button class="button soft" type="submit">تسجيل الحركة</button>
+        </form>
+        ${shift.movements.length ? `<ul class="payment-history">${shift.movements.map(move => `<li>${methodName(move.method)} · ${displayText(move.reason)} · ${money(move.amount)}</li>`).join("")}</ul>` : ""}
+        <button class="button quiet" id="shift-export" type="button">تنزيل التقرير</button>
+      </div>`);
+    $("#shift-date").onchange = event => { if (event.target.value) showShift(event.target.value); };
+    const saveShift = (selector, change) => {
+      const form = $(selector);
+      form.onsubmit = async event => {
+        event.preventDefault();
+        const next = change(new FormData(form));
+        if (!next) {
+          notify("تحقق من المبلغ المدخل.", true);
+          return;
+        }
+        const button = $('[type="submit"]', form);
+        if (button.disabled) return;
+        button.disabled = true;
+        try {
+          await changeShopRecord(key, current => next(current ?? defaultShift(key)));
+          if (dialog.contains(form)) await showShift(day);
+        } catch {
+          notify("تعذّر حفظ الوردية.", true);
+        } finally {
+          button.disabled = false;
+        }
+      };
+    };
+    saveShift("#shift-balances", values => {
+      const opening = parsePrice(String(values.get("opening")));
+      const countedText = String(values.get("counted")).trim();
+      const counted = countedText ? parsePrice(countedText) : null;
+      if (opening === null || (countedText && counted === null)) return;
+      return current => ({ ...current, opening, counted });
+    });
+    saveShift("#shift-movement", values => {
+      const amount = parsePrice(String(values.get("amount")));
+      const reason = String(values.get("reason")).trim();
+      const kind = values.get("kind");
+      const method = values.get("method");
+      if (!amount || !reason || !["in", "out", "fee"].includes(kind) || !paymentMethods.has(method)) return;
+      return current => ({ ...current, movements: [...current.movements, { kind, method, amount, reason }] });
+    });
+    $("#shift-export").onclick = () => {
+      const rows = [day, ...totals.map(([label, amount]) => label + "," + (amount / 100).toFixed(2)), "الحساب,مستلم,معاد,إيداع,صرف,عمولة"];
+      for (const [method, account] of report.accounts) {
+        rows.push([methodName(method), ...Object.values(account).map(amount => (amount / 100).toFixed(2))].join(","));
+      }
+      downloadFile("\uFEFF" + rows.join("\n"), "dukkan-shift-" + day + ".csv", "text/csv;charset=utf-8");
+    };
+  } catch {
+    notify("تعذّر فتح تقرير الوردية.", true);
+  }
+}
+
+async function checkout() {
+  if (!register || !cart.size || saving || manualItemDialog.open) return;
+  saving = true;
+  saleScanner.updatePause();
+  renderCart();
+  try {
+    const response = await finishRegister(register.active.id);
+    applyRegister(response.register);
+    const receipt = response.result;
+    if (!receipt) {
+      await refreshReceipts();
+      return;
+    }
+    saleScanner.clearEntry();
+    receipts.unshift(receipt);
+    renderReceipts();
+    selectRecentTab(recentTabs[0]);
+    channels?.postMessage("register");
+    channels?.postMessage("receipts");
+    notify("حُفظت الفاتورة " + receiptNumber(receipt.id));
+  } catch {
+    notify("تعذّر حفظ الفاتورة. أعد المحاولة.", true);
+  } finally {
+    saving = false;
+    saleScanner.updatePause();
+    renderCart();
+  }
+}
+
+class ScannerPanel {
+  constructor(mode) {
+    this.mode = mode;
+    const container = $("#" + mode + "-scanner");
+    const template = $("#scanner-template").content.cloneNode(true);
+    hydrate(template);
+    container.append(template);
+    this.root = $(".scanner", container);
+    this.entry = $(".entry", this.root);
+    this.form = $(".product-form", this.root);
+    this.unknown = $(".unknown-entry", this.root);
+    this.message = $(".scanner-message", this.root);
+    this.retry = $(".camera-retry", this.root);
+    this.torch = $(".torch", this.root);
+    this.cameraPicker = $(".camera-picker", this.root);
+    this.cameraSelect = $("select", this.cameraPicker);
+    this.focusButton = $(".focus-lock", this.root);
+    this.focusControl = $(".focus-distance", this.root);
+    this.focusSlider = $("input", this.focusControl);
+    this.focusValue = $(".focus-value", this.focusControl);
+    this.focusLabel = $(".focus-label", this.focusControl);
+    this.focusStatus = $(".focus-status", this.root);
+    this.photoButton = $(".scan-photo", this.root);
+    this.photoInput = $(".scan-photo-file", this.root);
+    this.focus = null;
+    this.camera = new CameraScanner($("video", this.root), $(".aim", this.root), {
+      state: (state, torch) => this.setCamera(state, torch),
+      cameras: (cameras, active) => {
+        this.cameraSelect.replaceChildren(...cameras.map(({ label, deviceId }, index) =>
+          new Option(westernDigits(label || "كاميرا " + (index + 1)), deviceId)
+        ));
+        if (cameras.some(camera => camera.deviceId === active)) this.cameraSelect.value = active;
+        else this.cameraSelect.selectedIndex = -1;
+        this.cameraPicker.hidden = cameras.length < 2;
+      },
+      focus: focus => this.setFocusControls(focus),
+      knownCode: async barcode => Boolean(await getProduct(productKey(barcode))),
+      error: message => {
+        this.retry.hidden = this.status !== "off";
+        this.say(message, true);
+      },
+      code: (barcode, alternate) => this.acceptCode(barcode, "camera", alternate),
+    });
+    this.status = "off";
+    this.booking = false;
+    this.addAfterSaving = false;
+    this.version = 0;
+    const register = mode === "products";
+    $(".sale-search", this.root).hidden = register;
+    $(".dismiss-scanner", this.root).hidden = !register;
+    if (register) {
+      $(".scanner-title", this.root).textContent = "مسح منتج";
+      $(".scanner-title", this.root).id = "product-editor-title";
+    }
+    $(".dismiss-scanner", this.root).onclick = () => hideRegistration();
+    this.retry.onclick = () => this.start(true);
+    this.cameraSelect.onchange = () => this.camera.switchCamera(this.cameraSelect.value);
+    this.focusButton.onclick = () => {
+      if (this.focus) this.applyFocus(!this.focus.locked);
+    };
+    this.focusSlider.oninput = () => this.showFocusDistance(this.focusSlider.valueAsNumber);
+    this.focusSlider.onchange = () => this.applyFocus(true, this.focusSlider.valueAsNumber);
+    this.photoButton.onclick = () => this.photoInput.click();
+    this.photoInput.onchange = () => {
+      const file = this.photoInput.files[0];
+      this.photoInput.value = "";
+      if (file) this.scanPhoto(file);
+    };
+    this.torch.onclick = async () => {
+      const session = this.camera.session;
+      const active = await this.camera.toggleTorch();
+      if (session !== this.camera.session) return;
+      this.torch.setAttribute("aria-pressed", String(active));
+      this.torch.setAttribute("aria-label", active ? "إيقاف الفلاش" : "تشغيل الفلاش");
+    };
+    this.root.querySelectorAll(".cancel-entry").forEach(button => {
+      button.onclick = () => {
+        if (this.mode === "products" && !productCameraRequested) {
+          hideRegistration();
+          return;
+        }
+        this.clearEntry();
+        $(this.mode === "sale" ? ".sale-filter" : ".dismiss-scanner", this.root).focus();
+      };
+    });
+    $(".add-unknown", this.root).onclick = () => showScannedProductForm(this.barcode);
+    this.form.onsubmit = event => {
+      event.preventDefault();
+      this.submitProduct();
+    };
+  }
+
+  setCamera(state, torch) {
+    this.status = state;
+    this.root.classList.toggle("live", state === "live");
+    this.root.classList.toggle("starting", state === "starting");
+    this.cameraSelect.disabled = state !== "live";
+    if (state === "off") {
+      this.cameraPicker.hidden = true;
+      this.focusButton.disabled = this.focusSlider.disabled = false;
+      this.setFocusControls(null);
+    }
+    this.torch.hidden = !torch;
+    if (!torch) {
+      this.torch.setAttribute("aria-pressed", "false");
+      this.torch.setAttribute("aria-label", "تشغيل الفلاش");
+    }
+    this.updatePause();
+  }
+
+  setFocusControls(focus) {
+    this.focus = focus;
+    const locked = Boolean(focus?.locked);
+    this.focusButton.hidden = !focus;
+    this.focusButton.textContent = focus?.mode === "single-shot" ? "تركيز لمرة واحدة" : "تثبيت التركيز";
+    this.focusButton.setAttribute("aria-pressed", String(locked));
+    this.focusStatus.hidden = this.status !== "live" || Boolean(focus);
+    this.focusControl.hidden = !locked || focus.mode !== "manual";
+    if (!this.focusControl.hidden) {
+      const raw = focus.unit === "position";
+      this.focusLabel.textContent = raw ? "موضع العدسة" : "المسافة";
+      this.focusSlider.setAttribute("aria-label", raw ? "موضع العدسة" : "مسافة التركيز");
+      this.focusSlider.min = focus.min;
+      this.focusSlider.max = focus.max;
+      this.focusSlider.step = focus.step;
+      this.focusSlider.value = focus.distance;
+      if (focus.min === focus.max) this.focusSlider.disabled = true;
+      this.showFocusDistance(focus.distance);
+    }
+    this.updatePause();
+  }
+
+  showFocusDistance(value) {
+    const { unit, min, max } = this.focus;
+    const distance = unit === "position"
+      ? Math.round((value - min) / (max - min || 1) * 100) + "%"
+      : Math.round(value * 100) + " سم";
+    this.focusValue.textContent = distance;
+    this.focusSlider.setAttribute("aria-valuetext", distance);
+  }
+
+  async applyFocus(locked, distance) {
+    const session = this.camera.session;
+    this.focusButton.disabled = this.focusSlider.disabled = true;
+    await this.camera.setFocusLocked(locked, distance);
+    if (session === this.camera.session) {
+      this.focusButton.disabled = false;
+      this.focusSlider.disabled = Boolean(this.focus && this.focus.min === this.focus.max);
+    }
+  }
+
+  async scanPhoto(file) {
+    if (this.readingPhoto || !this.entry.hidden) return;
+    const version = this.version;
+    this.readingPhoto = this.photoButton.disabled = true;
+    this.updatePause();
+    this.say("جارٍ قراءة الصورة…");
+    try {
+      const result = await this.camera.readPhoto(file);
+      if (version !== this.version) return;
+      if (!result) {
+        this.say("لم نتمكّن من قراءة الباركود من الصورة.", true);
+        return;
+      }
+      const { value, alternate } = typeof result === "string" ? { value: result } : result;
+      this.camera.holdCode(value);
+      await this.acceptCode(value, "photo", alternate);
+    } catch {
+      if (version === this.version) this.say("تعذّر فتح الصورة.", true);
+    } finally {
+      this.readingPhoto = this.photoButton.disabled = false;
+      this.updatePause();
+    }
+  }
+
+  start(retry = false) {
+    if (this.status !== "off" || (!retry && !this.retry.hidden)) return;
+    this.retry.hidden = true;
+    this.say("");
+    this.camera.start();
+  }
+
+  say(message, error = false) {
+    this.message.hidden = !message;
+    this.message.textContent = westernDigits(message);
+    this.message.classList.toggle("error", error);
+  }
+
+  updatePause() {
+    const paused = Boolean(this.readingPhoto) || !this.entry.hidden || (this.mode === "sale" && (dialog.open || productDialog.open || manualItemDialog.open || saving));
+    this.camera.paused = paused;
+    this.root.classList.toggle("paused", paused);
+    let caption = "وجّه الكاميرا إلى الباركود أو أرقامه";
+    if (this.status === "starting") caption = "جارٍ تشغيل الكاميرا";
+    else if (paused) caption = "المسح متوقف مؤقتاً";
+    else if (this.focus?.locked) caption = "حرّك الباركود حتى يتّضح";
+    $(".camera-caption", this.root).textContent = caption;
+  }
+
+  showEntry(section) {
+    for (const panel of [this.form, this.unknown]) panel.hidden = panel !== section;
+    this.entry.hidden = false;
+    this.root.classList.toggle("entry-active", section === this.form);
+    this.updatePause();
+  }
+
+  clearEntry() {
+    this.version += 1;
+    this.barcode = "";
+    this.entry.hidden = true;
+    this.root.classList.remove("uncoded", "entry-active");
+    if (this.mode === "products") $(".scanner-title", this.root).textContent = "مسح منتج";
+    this.form.reset();
+    this.updatePause();
+  }
+
+  close() {
+    this.camera.stop({ forgetBarcode: true });
+    this.clearEntry();
+    this.say("");
+  }
+
+  async acceptCode(barcode, source, alternate) {
+    if (this.booking || (this.mode === "sale" && (saving || dialog.open))) return;
+    const version = ++this.version;
+    const cameraSession = this.camera.session;
+    const key = productKey(barcode);
+    let product;
+    try {
+      product = await getProduct(key);
+      if (!product && alternate) product = await getProduct(productKey(alternate));
+    } catch {
+      this.say("تعذّر الوصول إلى المنتجات المحفوظة.", true);
+      return;
+    }
+    if (version !== this.version || (source === "camera" && cameraSession !== this.camera.session)) return;
+    if (this.mode === "sale" && (saving || dialog.open || productDialog.open || manualItemDialog.open)) return;
+    this.say("");
+    if (source) scanFeedback();
+    if (this.mode === "products") {
+      if (product) {
+        this.clearEntry();
+        this.say("مسجّل مسبقاً · " + product.name);
+      } else {
+        this.openForm(barcode);
+      }
+    } else if (product) {
+      this.clearEntry();
+      await addToCart(product);
+    } else {
+      this.barcode = barcode;
+      $(".barcode-badge", this.unknown).textContent = westernDigits(barcode);
+      this.showEntry(this.unknown);
+      $(".add-unknown", this.root).focus();
+    }
+  }
+
+  openForm(barcode, product = null) {
+    this.version += 1;
+    this.say("");
+    this.barcode = barcode;
+    this.edit = product;
+    this.root.classList.toggle("uncoded", !barcode);
+    if (this.mode === "products") $(".scanner-title", this.root).textContent = product ? "تعديل المنتج" : barcode ? "تسجيل منتج" : "منتج بدون باركود";
+    this.form.reset();
+    this.form.elements.name.value = westernDigits(product?.name ?? "");
+    this.form.elements.price.value = product ? (product.price / 100).toFixed(2) : "";
+    this.form.elements.aliases.value = product?.aliases?.join("\n") ?? "";
+    $(".product-aliases", this.form).hidden = !product || !barcode;
+    $(".entry-title", this.form).textContent = product ? "تعديل المنتج" : "تسجيل منتج";
+    $(".barcode-badge", this.form).textContent = westernDigits(barcode);
+    $(".barcode-badge", this.form).hidden = !barcode;
+    $(".form-error", this.form).hidden = true;
+    $(".save-product span:last-child", this.form).textContent = this.addAfterSaving ? "حفظ وإضافة للسلة" : product ? "حفظ التعديل" : barcode ? "حفظ ومسح التالي" : "حفظ المنتج";
+    this.showEntry(this.form);
+    this.form.elements.name.focus();
+  }
+
+  async submitProduct() {
+    if (this.booking) return;
+    const name = westernDigits(this.form.elements.name.value.trim());
+    const price = parsePrice(this.form.elements.price.value);
+    const error = $(".form-error", this.form);
+    error.hidden = true;
+    if (!name || price === null) {
+      error.textContent = !name ? "أدخل اسم المنتج." : "أدخل سعراً صحيحاً مثل 5 أو 5.50.";
+      error.hidden = false;
+      (!name ? this.form.elements.name : this.form.elements.price).focus();
+      return;
+    }
+    const version = this.version;
+    const uncoded = !this.barcode;
+    const key = this.edit?.key ?? (uncoded ? newUncodedProductKey() : productKey(this.barcode));
+    const aliases = [...new Set(this.form.elements.aliases.value.split(/\r?\n/).map(value => westernDigits(value.trim())).filter(Boolean))]
+      .filter(value => productKey(value) !== key);
+    if (aliases.some(value => value.length > 120)) {
+      error.textContent = "أدخل رمزاً واحداً في كل سطر.";
+      error.hidden = false;
+      return;
+    }
+    const product = { key, barcode: this.barcode, name, price, aliases, aliasKeys: [...new Set(aliases.map(productKey))] };
+    const submit = $(".save-product", this.form);
+    const cancel = $(".cancel-entry", this.form);
+    this.booking = submit.disabled = cancel.disabled = true;
+    try {
+      await saveProduct(product, Boolean(this.edit));
+      if (version === this.version) {
+        if (this.addAfterSaving) {
+          await addToCart(product);
+          hideRegistration();
+        } else {
+          if (productCameraRequested) this.clearEntry();
+          else hideRegistration();
+          notify("تم حفظ المنتج · " + name);
+        }
+      } else {
+        notify("تم حفظ المنتج · " + name);
+      }
+      refreshProducts();
+      channels?.postMessage("products");
+      navigator.storage?.persist?.().catch(() => {});
+    } catch (failure) {
+      error.textContent = failure.name === "ConstraintError" ? "هذا الباركود مسجّل مسبقاً. افتح المنتج من الدليل لتعديله." : "تعذّر حفظ المنتج. حاول مرة أخرى.";
+      error.hidden = false;
+      refreshProducts();
+    } finally {
+      this.booking = submit.disabled = cancel.disabled = false;
+    }
+  }
+}
+
+function showRegistration(startCamera = false) {
+  productCameraRequested = startCamera;
+  if (view !== "products") showView("products");
+  productScanner.addAfterSaving = false;
+  if (!productDialog.open) productDialog.showModal();
+  if (startCamera) {
+    productScanner.clearEntry();
+    startVisibleCamera();
+  } else productScanner.camera.stop();
+}
+
+function showScannedProductForm(barcode) {
+  productCameraRequested = false;
+  productScanner.close();
+  productScanner.addAfterSaving = true;
+  if (!productDialog.open) productDialog.showModal();
+  saleScanner.clearEntry();
+  productScanner.openForm(barcode);
+}
+
+function hideRegistration() {
+  if (productDialog.open) productDialog.close();
+}
+
+function startVisibleCamera() {
+  if (document.hidden) return;
+  if (view === "sale") saleScanner.start();
+  if (view === "products" && productCameraRequested && productDialog.open) productScanner.start();
+}
+
+hydrate(document);
+const saleScanner = new ScannerPanel("sale");
+const productScanner = new ScannerPanel("products");
+document.addEventListener("pointerdown", primeSound, { once: true });
+document.addEventListener("keydown", primeSound, { once: true });
+if ("requestIdleCallback" in window) requestIdleCallback(warmBarcodeReader, { timeout: 1600 });
+else setTimeout(warmBarcodeReader, 500);
+for (const [id, { name }] of paymentMethods) paymentFilter.add(new Option(name, id));
+paymentFilter.onchange = renderReceiptList;
+receiptSearch.oninput = renderReceiptList;
+dialog.addEventListener("submit", event => {
+  if (!event.target.matches("form[data-kind][data-bill]")) return;
+  event.preventDefault();
+  confirmPayment(event.target, event.submitter?.value);
+});
+dialog.addEventListener("input", event => {
+  const form = event.target.closest("form[data-kind][data-bill]");
+  if (form?.elements.lineIndex) {
+    const option = form.elements.lineIndex.selectedOptions[0];
+    const quantity = Number(form.elements.quantity.value);
+    $(".return-quantity", form).hidden = !option.value;
+    form.elements.amount.readOnly = Boolean(option.value);
+    if (option.value) form.elements.amount.value = Number.isInteger(quantity) && quantity > 0 && quantity <= Number(option.dataset.limit) ?
+      (Number(option.dataset.price) * quantity / 100).toFixed(2) : "";
+    else if (event.target === form.elements.lineIndex) form.elements.amount.value = "";
+  }
+  if (!form?.elements.tendered) return;
+  const amount = parsePrice(form.elements.amount.value);
+  const tendered = parsePrice(form.elements.tendered.value);
+  $(".cash-change", form).textContent = tendered !== null && amount !== null && tendered >= amount ?
+    "الباقي " + decimals.format((tendered - amount) / 100) + " ₪" : "";
+  $(".change-held", form).hidden = tendered === null || amount === null || tendered <= amount;
+  if ($(".change-held", form).hidden) form.elements.holdChange.checked = false;
+});
+document.addEventListener("input", event => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || !["text", "search", "tel"].includes(input.type) || event.isComposing) return;
+  const converted = westernDigits(input.value);
+  const value = input.inputMode === "decimal" ? converted.replace(/[٫,]/g, ".") : converted;
+  if (value === input.value) return;
+  const { selectionStart, selectionEnd, selectionDirection } = input;
+  input.value = value;
+  input.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+}, { capture: true });
+$("#product-filter").addEventListener("input", renderProducts);
+const saleSearch = $("#sale-scanner .sale-filter");
+const saleResults = $("#sale-scanner .sale-results");
+saleSearch.addEventListener("input", renderSaleSearch);
+saleSearch.addEventListener("keydown", event => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    $("[data-add]", saleResults)?.click();
+  }
+});
+saleResults.addEventListener("mousedown", event => {
+  if (event.button === 0 && event.target.closest("button[data-add]")) event.preventDefault();
+});
+saleResults.addEventListener("click", async event => {
+  const button = event.target.closest("button[data-add]");
+  if (!button || button.disabled) return;
+  const product = products.find(item => item.key === button.dataset.add);
+  if (!product) return;
+  const query = saleSearch.value;
+  button.disabled = true;
+  try {
+    if (await addToCart(product) && saleSearch.value === query) {
+      saleSearch.value = "";
+      renderSaleSearch();
+    }
+  } finally {
+    button.disabled = false;
+  }
+});
+$("#register-product").onclick = () => showRegistration(true);
+$("#register-uncoded").onclick = () => {
+  showRegistration();
+  productScanner.close();
+  productScanner.openForm("");
+};
+$("#checkout").onclick = checkout;
+$("#shop-backup").onclick = showBackup;
+$("#shift-report").onclick = () => showShift();
+$("#accounts-shift").onclick = () => showShift();
+$("#nav-more").onclick = () => {
+  openReceiptDialog(`<header class="card-head"><h2 id="receipt-title" class="head-copy">المزيد</h2><button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button></header>
+    <div class="payment-options">
+      <button class="button soft payment-choice" data-view="statistics">${icon("statistics")}الإحصائيات</button>
+      <button class="button soft payment-choice" data-view="accounts">${icon("cash")}الحسابات</button>
+    </div>`);
+};
+$("#new-debt-customer").onclick = () => showProfileForm();
+$("#debt-search").oninput = renderDebts;
+for (const [index, tab] of recentTabs.entries()) {
+  tab.onclick = () => selectRecentTab(tab);
+  tab.onkeydown = event => {
+    let target;
+    if (event.key === "Home") target = recentTabs[0];
+    if (event.key === "End") target = recentTabs.at(-1);
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") target = recentTabs[1 - index];
+    if (!target) return;
+    event.preventDefault();
+    selectRecentTab(target);
+    target.focus();
+  };
+}
+$("#park-cart").onclick = () => switchCart();
+$("#parked-carts").onclick = showParkedCarts;
+manualItemToggle.onclick = () => setManualItemOpen(true);
+$("#manual-item-cancel").onclick = () => setManualItemOpen(false);
+$("#manual-item-close").onclick = () => setManualItemOpen(false);
+manualItemForm.oninput = updateWeightFields;
+manualItemForm.onsubmit = async event => {
+  event.preventDefault();
+  if (saving || !manualItemDialog.open) return;
+  const weighed = manualItemForm.elements.weighed.checked;
+  const item = weighed ? measuredItem() : { price: parsePrice(manualItemForm.elements.price.value) };
+  if (!item || item.price === null) {
+    manualItemError.textContent = weighed ? "تحقق من الوزن وسعر الكيلو." : "أدخل سعراً صحيحاً مثل 5 أو 5.50.";
+    manualItemError.hidden = false;
+    (weighed ? manualItemForm.elements.grams : manualItemForm.elements.price).focus();
+    return;
+  }
+  const name = westernDigits(manualItemForm.elements.name.value.trim()) || "صنف يدوي";
+  const submit = $('[type="submit"]', manualItemForm);
+  if (submit.disabled) return;
+  submit.disabled = true;
+  try {
+    if (await addToCart({ name, ...item }) && manualItemDialog.open) setManualItemOpen(false);
+  } finally {
+    submit.disabled = false;
+  }
+};
+$("#clear-cart").onclick = () => {
+  if (!saving && cart.size && window.confirm("إفراغ السلة الحالية؟")) {
+    editCart(items => {
+      items.clear();
+      return true;
+    });
+  }
+};
+
+document.addEventListener("click", event => {
+  const action = event.target.closest("button");
+  if (!action) return;
+  if (action.dataset.view) {
+    if (dialog.contains(action)) dialog.close();
+    if (action.dataset.receiptFilter) {
+      paymentFilter.value = action.dataset.receiptFilter;
+      receiptSearch.value = "";
+      renderReceiptList();
+    }
+    showView(action.dataset.view);
+  }
+  if (action.dataset.edit) {
+    const product = products.find(item => item.key === action.dataset.edit);
+    if (product) {
+      showRegistration();
+      productScanner.openForm(product.barcode, product);
+    }
+  }
+  if (action.dataset.step && !saving) {
+    const entry = [...cart.entries()][Number(action.closest("[data-row]").dataset.row)];
+    if (!entry) return;
+    const [key] = entry;
+    const direction = Number(action.dataset.step);
+    editCart(items => {
+      const item = items.get(key);
+      if (!item) return false;
+      const quantity = Math.min(9999, item.quantity + direction);
+      if (quantity) items.set(key, { ...item, quantity });
+      else items.delete(key);
+      return true;
+    });
+  }
+  if (action.dataset.receipt) {
+    const receipt = receipts.find(item => item.id === Number(action.dataset.receipt));
+    if (receipt) showReceipt(receipt);
+  }
+  if (action.dataset.openPayment) {
+    const receipt = receipts.find(item => item.id === Number(action.dataset.openPayment));
+    if (receipt && receiptState(receipt).balance > 0) showPayment(receipt);
+  }
+  if (action.dataset.paymentMethod) {
+    const id = Number(action.closest(".payment-options").dataset.paymentReceipt);
+    const receipt = receipts.find(item => item.id === id);
+    if (receipt) {
+      if (action.dataset.paymentMethod === "debt") showDebtPicker(receipt);
+      else showLedgerForm(receipt, "payment", action.dataset.paymentMethod);
+    }
+  }
+  if (action.dataset.ledgerAction) {
+    const receipt = receipts.find(item => item.id === Number(action.dataset.bill));
+    if (receipt) showLedgerForm(receipt, action.dataset.ledgerAction, action.dataset.entry);
+  }
+  if (action.dataset.debtAccount) showDebtProfile(action.dataset.debtAccount);
+  if (action.hasAttribute("data-debt-back")) {
+    selectedProfile = undefined;
+    renderDebts();
+    $("#debt-search").focus();
+  }
+  if (action.dataset.debtNew) {
+    const receipt = receipts.find(item => item.id === Number(action.dataset.debtNew));
+    if (receipt) showProfileForm({ receipt });
+  }
+  if (action.dataset.assignDebt) {
+    const panel = action.closest("#debt-picker");
+    saveDebtAssignment(panel, Number(panel.dataset.bill), Number(panel.dataset.version), { id: action.dataset.assignDebt });
+  }
+  if (action.dataset.editDebtProfile) {
+    const profile = profiles.get(action.dataset.editDebtProfile);
+    if (profile) showProfileForm({ profile });
+  }
+  if (action.dataset.debtRepay) showDebtRepayment(action.dataset.debtRepay, Boolean(action.dataset.full));
+  if (action.dataset.resumeSale) switchCart(action.dataset.resumeSale);
+  if (action.hasAttribute("data-edit-price")) showPriceOverride(Number(action.dataset.editPrice));
+  if (action.dataset.shareBill) {
+    const receipt = receipts.find(item => item.id === Number(action.dataset.shareBill));
+    if (receipt) shareReceipt(receipt);
+  }
+  if (action.hasAttribute("data-close")) dialog.close();
+});
+
+dialog.addEventListener("close", () => saleScanner.updatePause());
+manualItemDialog.addEventListener("close", () => {
+  manualItemForm.reset();
+  updateWeightFields();
+  saleScanner.updatePause();
+  renderCart();
+});
+productDialog.addEventListener("close", () => {
+  productCameraRequested = false;
+  productScanner.close();
+  saleScanner.updatePause();
+  if (view === "sale") saleSearch.focus({ preventScroll: true });
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    saleScanner.camera.stop();
+    productScanner.camera.stop();
+  } else startVisibleCamera();
+});
+channels?.addEventListener("message", ({ data }) => {
+  if (data === "products") refreshProducts();
+  if (data === "receipts") refreshReceipts();
+  if (data === "profiles") refreshProfiles();
+  if (data === "register") refreshRegister();
+});
+renderCart();
+renderProducts();
+renderReceipts();
+refreshProducts();
+refreshReceipts();
+refreshProfiles();
+refreshRegister();
+startVisibleCamera();
+if (!window.dukkanLiveReload && "serviceWorker" in navigator) {
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
+}
