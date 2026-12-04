@@ -19,6 +19,7 @@
         <span class="brand-mark" data-icon="brand"></span>
         <strong>دكّان<span>.</span></strong>
       </div>
+      <button class="button soft compact" id="shop-backup">نسخ احتياطي</button>
     </header>
     <nav class="nav" aria-label="التنقل الرئيسي">
       <button data-view="sale" aria-current="page"><span data-icon="cart"></span>البيع</button>
@@ -47,7 +48,7 @@
               <div id="cart-items" class="cart-items"></div>
               <footer class="cart-footer">
                 <div class="total"><strong>الإجمالي</strong><span id="cart-total" class="total-value"></span></div>
-                <button class="button primary checkout" id="checkout" disabled><span data-icon="check"></span><span id="checkout-label">إتمام البيع</span></button>
+                <button class="button primary checkout" id="checkout" disabled><span data-icon="check"></span><span id="checkout-label">متابعة للدفع</span></button>
                 <button class="button danger" id="clear-cart" disabled hidden><span data-icon="trash"></span>إفراغ السلة</button>
                 <div class="cart-drafts" id="cart-drafts" hidden>
                   <button class="button quiet compact" id="park-cart" hidden>تعليق السلة</button>
@@ -93,7 +94,6 @@
           <header class="page-heading receipt-page-heading"><h1>الفواتير</h1>
             <div class="entry-actions">
               <button class="button soft compact" id="shift-report">الوردية</button>
-              <button class="button soft compact" id="shop-backup">نسخ احتياطي</button>
             </div>
           </header>
           <section class="card records">
@@ -160,13 +160,15 @@
             <span class="barcode-art" aria-hidden="true"></span>
             <span class="scan-line"></span>
           </div>
-          <span class="camera-caption">وجّه الكاميرا إلى الباركود أو أرقامه</span>
+          <span class="camera-caption">وجّه الكاميرا إلى الباركود</span>
           <button class="icon-button torch" title="تشغيل الفلاش" aria-label="تشغيل الفلاش" aria-pressed="false" hidden><span data-icon="bolt"></span></button>
         </div>
+        <button class="button primary read-barcode" type="button" hidden>قراءة الباركود</button>
         <div class="camera-options">
           <label class="camera-picker" hidden><span>الكاميرا</span><select></select></label>
           <button class="button soft compact focus-lock" type="button" aria-pressed="false" hidden>تثبيت التركيز</button>
           <button class="button soft compact scan-photo" type="button">مسح من صورة</button>
+          <button class="button soft compact enter-barcode" type="button" aria-expanded="false">كتابة الباركود</button>
           <input class="scan-photo-file" type="file" accept="image/*" capture="environment" hidden>
         </div>
         <p class="focus-status" hidden>يتحكم الجهاز بالتركيز لهذه الكاميرا.</p>
@@ -177,6 +179,10 @@
         </label>
         <button class="button soft camera-retry" type="button" hidden><span data-icon="camera"></span>إعادة محاولة الكاميرا</button>
         <p class="scanner-message" role="status" hidden></p>
+        <form class="barcode-entry" hidden>
+          <label class="field"><span>الرقم المكتوب تحت الباركود</span><input name="barcode" maxlength="120" dir="ltr" autocomplete="off" autocapitalize="off" required></label>
+          <div class="entry-actions"><button class="button primary" type="submit">متابعة</button><button class="button quiet cancel-barcode" type="button">إلغاء</button></div>
+        </form>
         <div class="entry" hidden>
           <form class="product-form" hidden>
             <div class="entry-heading"><h3 class="entry-title">تسجيل منتج</h3><bdi class="barcode-badge"></bdi></div>
@@ -201,7 +207,7 @@
   <dialog id="products-scanner" aria-labelledby="product-editor-title"></dialog>
   <dialog id="manual-item-dialog" aria-labelledby="manual-item-title">
     <header class="card-head">
-      <h2 class="head-copy" id="manual-item-title">إضافة صنف</h2>
+      <h2 class="head-copy" id="manual-item-title">صنف لهذه البيعة</h2>
       <button class="icon-button" type="button" id="manual-item-close" aria-label="إغلاق"><span data-icon="x"></span></button>
     </header>
     <form class="ledger-form" id="manual-item-form">
@@ -216,7 +222,8 @@
       <label class="field"><span>الاسم (اختياري)</span><input name="name" maxlength="100"></label>
       <p class="form-error" role="alert" hidden></p>
       <div class="entry-actions">
-        <button class="button primary" type="submit">أضف للسلة</button>
+        <button class="button primary" type="submit">أضف لهذه البيعة</button>
+        <button class="button soft" type="button" id="save-manual-product">احفظ كمنتج وأضف للسلة</button>
         <button class="button quiet" type="button" id="manual-item-cancel">إلغاء</button>
       </div>
     </form>

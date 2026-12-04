@@ -75,7 +75,7 @@ function checkSnapshot(snapshot) {
     for (const event of ledger) {
       if (!event || !event.id || ids.has(event.id) || !validMoney(event.at)) throw new Error("Invalid entry");
       ids.add(event.id);
-      const result = receiptAction(current, event, event.id, event.at);
+      const result = receiptAction(current, event, event.id, event.at, { replay: true });
       if (!result.receipt) throw new Error("Invalid entry");
       current = result.receipt;
     }

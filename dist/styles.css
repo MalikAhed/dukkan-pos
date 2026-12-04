@@ -47,6 +47,10 @@ svg { display: block; width: 20px; height: 20px; flex: none; }
   background: var(--canvas);
 }
 .app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   background: var(--surface);
   border-block-end: 1px solid var(--line);
   padding: calc(8px + env(safe-area-inset-top)) 16px 8px;
@@ -155,7 +159,7 @@ h1 { font-size: 1.875rem; line-height: 1.15; font-weight: 700; }
 .live .camera { height: clamp(160px, 48vw, 224px); }
 .camera video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; }
 .live .camera video { opacity: 1; }
-.aim { width: min(57%, 280px); height: min(52%, 112px); position: absolute; inset: 0; margin: auto; display: grid; place-items: center; }
+.aim { width: min(88%, 580px); height: clamp(28px, 9vw, 44px); position: absolute; inset: 0; margin: auto; display: grid; place-items: center; }
 .live .aim { box-shadow: 0 0 0 500px #0c110d55; }
 .aim i { position: absolute; width: 16px; height: 16px; border: solid #bec7c0; border-width: 0; }
 .live .aim i { border-color: white; }
@@ -180,15 +184,17 @@ h1 { font-size: 1.875rem; line-height: 1.15; font-weight: 700; }
 .torch { position: absolute; bottom: 8px; inset-inline-end: 8px; color: white; background: #171a18df; }
 .torch:hover, .torch[aria-pressed="true"] { color: #171a18; background: var(--highlight); }
 .camera-options { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.read-barcode { width: 100%; margin-block-start: 8px; }
+.barcode-entry { margin-block-start: 12px; }
 .camera-picker, .focus-distance { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--muted); font-size: .8125rem; }
 .camera-picker { min-width: 0; }
 .camera-picker select { min-width: 0; max-width: 80%; min-height: 36px; }
-.focus-lock, .scan-photo { margin-top: 8px; }
+.focus-lock, .scan-photo, .enter-barcode { margin-top: 8px; }
 .focus-status { margin-top: 4px; color: var(--muted); font-size: .8125rem; }
 .focus-lock[aria-pressed="true"] { background: var(--highlight); border-color: var(--muted); }
 .focus-distance input { flex: 1; min-width: 0; min-height: 32px; margin: 0; accent-color: var(--muted); }
 .focus-value { min-width: 5ch; font-variant-numeric: tabular-nums; }
-.entry-active .camera-options, .entry-active .focus-distance, .entry-active .focus-status { display: none; }
+.entry-active .read-barcode, .entry-active .camera-options, .entry-active .focus-distance, .entry-active .focus-status { display: none; }
 .camera-retry { margin-top: 8px; }
 .scanner-message { border-radius: 8px; background: var(--highlight); color: var(--muted); padding: 8px 12px; margin-top: 8px; }
 .scanner-message.error, .form-error { background: var(--red-light); color: var(--red-ink); }
@@ -319,6 +325,14 @@ dialog .card-head { border-block-end: 1px solid var(--line); }
 .payment-history li { padding: 8px 0; border-block-start: 1px solid var(--line); }
 .payment-history .count { white-space: normal; overflow-wrap: anywhere; }
 .ledger-form { padding: 12px; }
+.action-note, .returned-items {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--canvas);
+}
+.returned-items ul { margin: 4px 0 0; padding-inline-start: 20px; }
+.return-refund { margin-block: 8px; }
 .ledger-form .field select { width: 100%; min-height: 44px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: white; }
 .cash-change:empty { display: none; }
 .cash-change { display: block; font-weight: 600; margin-bottom: 8px; }
@@ -409,7 +423,7 @@ dialog .card-head { border-block-end: 1px solid var(--line); }
     grid-row: 1;
     display: flex;
     align-items: center;
-    padding: 12px 20px;
+    padding: 12px;
     border-block-end: 0;
     border-inline-end: 1px solid var(--line);
   }

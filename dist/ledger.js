@@ -8,6 +8,19 @@ export function balanceDue(receipt) {
   return Math.max(0, receiptState(receipt).balance);
 }
 
+export function receiptLines(receipt) {
+  const returned = new Map();
+  for (const event of receipt.ledger ?? []) {
+    if (event.kind === "return" && event.lineIndex !== undefined) {
+      returned.set(event.lineIndex, (returned.get(event.lineIndex) ?? 0) + event.quantity);
+    }
+  }
+  return receipt.items.map((item, index) => {
+    const returnedQuantity = returned.get(index) ?? 0;
+    return { ...item, index, returnedQuantity, quantity: item.quantity - returnedQuantity };
+  });
+}
+
 export function receiptState(receipt) {
   const payments = new Map();
   const refunds = [];
@@ -62,12 +75,13 @@ export function paymentReferenceKeys(state) {
     .map(payment => payment.method + ":" + payment.reference.normalize("NFKC").toUpperCase());
 }
 
-export function receiptAction(receipt, action, id, at) {
+export function receiptAction(receipt, action, id, at, { replay = false } = {}) {
   const ledger = receipt.ledger ?? [];
   if (action.version !== undefined && action.version !== ledger.length) return { error: "changed" };
   const state = receiptState(receipt);
   if (state.voided) return { error: "voided" };
   const { kind, method, amount, paymentId } = action;
+  if (!replay && state.pending.length && ["payment", "credit", "return"].includes(kind)) return { error: "pending" };
   const reason = String(action.reason ?? "").trim().slice(0, 160);
   const reference = String(action.reference ?? "").trim().slice(0, 80);
   const validAmount = Number.isSafeInteger(amount) && amount > 0;
@@ -79,7 +93,8 @@ export function receiptAction(receipt, action, id, at) {
       const value = amount ?? state.balance;
       const status = action.status === "pending" ? "pending" : "confirmed";
       if (!validMethod || !Number.isSafeInteger(value) || value <= 0 || state.balance <= 0 ||
-          (method === "cash" && (status === "pending" || value > state.balance))) return { error: "amount" };
+          (method === "cash" && (status === "pending" || value > state.balance)) ||
+          (!replay && status === "pending" && value > state.balance)) return { error: "amount" };
       event = { kind, method, amount: value, status, reference: method === "cash" ? "" : reference };
       if (typeof action.repaymentId === "string" && /^[a-f0-9]{32}$/.test(action.repaymentId)) event.repaymentId = action.repaymentId;
       if (method === "cash" && Number.isSafeInteger(action.tendered) && action.tendered >= value) {
@@ -90,6 +105,7 @@ export function receiptAction(receipt, action, id, at) {
     }
     case "verify":
       if (payment?.status !== "pending") return { error: "changed" };
+      if (!replay && payment.amount > state.balance && !action.acceptExcess) return { error: "excess" };
       event = { kind, paymentId, reference };
       break;
     case "reject":
@@ -112,9 +128,8 @@ export function receiptAction(receipt, action, id, at) {
         break;
       }
       const { lineIndex, quantity } = action;
-      const item = receipt.items[lineIndex];
-      const returned = ledger.reduce((count, entry) => count + (entry.kind === "return" && entry.lineIndex === lineIndex ? entry.quantity : 0), 0);
-      if (!item || !Number.isInteger(quantity) || quantity < 1 || quantity > item.quantity - returned ||
+      const item = receiptLines(receipt)[lineIndex];
+      if (!item || !Number.isInteger(quantity) || quantity < 1 || quantity > item.quantity ||
           item.price * quantity > state.total) return { error: "amount" };
       event = { kind, amount: item.price * quantity, lineIndex, quantity, reason };
       break;

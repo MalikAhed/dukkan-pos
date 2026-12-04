@@ -1,6 +1,6 @@
 import { CameraScanner, warmBarcodeReader } from "./scanner.js";
-import { readProducts, readReceipts, getProduct, saveProduct, newUncodedProductKey, readRegister, updateRegister, parkRegister, finishRegister, recordReceiptEvent, readProfiles, createProfile, updateProfile, assignDebt, repayDebt, exportShop, restoreShop, getShopRecord, changeShopRecord, westernDigits, productKey, parsePrice } from "./data.js";
-import { balanceDue, profileName, receiptState } from "./ledger.js";
+import { readProducts, readReceipts, getProduct, saveProduct, addSaleItem, newUncodedProductKey, readRegister, updateRegister, parkRegister, finishRegister, recordReceiptEvent, readProfiles, createProfile, updateProfile, assignDebt, repayDebt, exportShop, restoreShop, getShopRecord, changeShopRecord, westernDigits, productKey, parsePrice } from "./data.js";
+import { balanceDue, profileName, receiptLines, receiptState } from "./ledger.js";
 import { encryptBackup, decryptBackup, downloadFile } from "./backup.js";
 
 const icons = {
@@ -61,6 +61,7 @@ let productCameraRequested = false;
 let saving = false;
 let toastTimer;
 let audio;
+let scanSound;
 let cart = new Map();
 let register;
 const channels = globalThis.BroadcastChannel ? new BroadcastChannel("dukkan-data") : null;
@@ -89,23 +90,22 @@ function primeSound() {
     if (Audio) {
       audio ??= new Audio();
       if (audio.state === "suspended") audio.resume().catch(() => {});
+      scanSound ??= fetch(new URL("./audio/store-scanner-beep-sound-effect.mp3", import.meta.url)).then(response => {
+        if (!response.ok) return null;
+        return response.arrayBuffer().then(buffer => audio.decodeAudioData(buffer));
+      }).catch(() => null);
     }
   } catch {}
 }
 
-function scanFeedback() {
+async function scanFeedback() {
   navigator.vibrate?.(35);
-  if (audio?.state !== "running") return;
-  const now = audio.currentTime;
-  const oscillator = audio.createOscillator();
-  const level = audio.createGain();
-  oscillator.frequency.setValueAtTime(740, now);
-  oscillator.frequency.setValueAtTime(1040, now + 0.045);
-  level.gain.setValueAtTime(0.08, now);
-  level.gain.exponentialRampToValueAtTime(0.001, now + 0.115);
-  oscillator.connect(level).connect(audio.destination);
-  oscillator.start(now);
-  oscillator.stop(now + 0.12);
+  const sound = await scanSound;
+  if (!sound || audio.state !== "running") return;
+  const player = audio.createBufferSource();
+  player.buffer = sound;
+  player.connect(audio.destination);
+  player.start();
 }
 
 function searchText(text) {
@@ -171,7 +171,7 @@ function renderCart() {
   $("#cart-count").hidden = !quantity;
   $("#cart-total").innerHTML = money(total);
   $("#checkout").disabled = !items.length || saving || manualItemDialog.open;
-  $("#checkout-label").textContent = saving ? "جارٍ الحفظ" : "إتمام البيع";
+  $("#checkout-label").textContent = saving ? "جارٍ الحفظ" : "متابعة للدفع";
   $("#clear-cart").disabled = !items.length || saving;
   $("#clear-cart").hidden = !items.length;
   manualItemToggle.disabled = saving || !register;
@@ -236,14 +236,9 @@ async function editCart(edit) {
 
 async function addToCart(product) {
   const added = await editCart((items, sale) => {
-    const key = product.key ?? sale.nextManualKey--;
-    const item = items.get(key);
-    if (item && item.quantity >= 9999) {
-      notify("بلغت الكمية الحد الأقصى لهذا المنتج.", true);
-      return false;
-    }
-    items.set(key, item ? { ...item, quantity: item.quantity + 1 } : { ...product, quantity: 1 });
-    return true;
+    if (addSaleItem(items, sale, product)) return true;
+    notify("بلغت الكمية الحد الأقصى لهذا المنتج.", true);
+    return false;
   });
   if (added) notify("أُضيف إلى السلة · " + product.name);
   return added;
@@ -278,6 +273,7 @@ function updateWeightFields() {
   weightFields.hidden = !weighed;
   fields.price.closest(".field").hidden = weighed;
   fields.price.disabled = weighed;
+  $("#save-manual-product").hidden = weighed;
   fields.grams.required = fields.kilo.required = weighed;
   const item = weighed ? measuredItem() : null;
   $("output", weightFields).textContent = item ? decimals.format(item.price / 100) + " ₪" : "";
@@ -308,8 +304,12 @@ function renderSaleSearch() {
 const methodName = method => paymentMethods.get(method)?.name ?? "تم الدفع";
 const methodOptions = () => [...paymentMethods].map(([method, { name }]) => `<option value="${method}">${name}</option>`).join("");
 
-function receiptPayment(receipt, state = receiptState(receipt)) {
+const pendingTransferHelp = "في حوالة بانتظار التحقق. أكّد استلامها أو ألغِها قبل تسجيل دفعة أخرى.";
+
+function receiptPayment(receipt, state = receiptState(receipt), inDetails = false) {
   if (state.voided) return '<span class="payment-method">ملغاة</span>';
+  if (state.pending.length) return inDetails ? `<p class="action-note">${pendingTransferHelp}</p>` :
+    `<button class="button soft compact" data-receipt="${receipt.id}">${icon("clock")}مراجعة الحوالة</button>`;
   if (state.balance < 0) return '<span class="payment-method">مبلغ زائد</span>';
   if (state.balance === 0) {
     const names = [...new Set(state.verified.map(payment => methodName(payment.method)))];
@@ -318,7 +318,7 @@ function receiptPayment(receipt, state = receiptState(receipt)) {
   if (receipt.customerId) {
     return `<button class="button quiet compact debt-receipt-link" data-debt-account="${escape(receipt.customerId)}">${icon("debt")}دين</button>`;
   }
-  const status = state.pending.length ? "بانتظار التحقق" : state.net ? "مدفوع جزئياً" : "";
+  const status = state.net ? "مدفوع جزئياً" : "";
   return `<div class="payment-cell">${status ? `<span class="count">${status}</span>` : ""}<button class="button soft compact payment-button" data-open-payment="${receipt.id}">${icon("cash")}الدفع</button></div>`;
 }
 
@@ -477,13 +477,13 @@ function showPriceOverride(index) {
 
 function showReceipt(receipt) {
   const state = receiptState(receipt);
+  const items = receiptLines(receipt);
   const balance = state.balance < 0 ? "مبلغ للرد" : "المتبقي";
   const editButton = (kind, label, paymentId = "") => `<button class="button soft compact" data-ledger-action="${kind}" data-bill="${receipt.id}" data-entry="${paymentId}">${kind === "correct" ? icon("edit") : ""}${label}</button>`;
   const statuses = { confirmed: "مؤكدة", pending: "بانتظار التحقق", rejected: "ملغاة", reversed: "معكوسة" };
-  const labels = { verify: "تحقق", reject: "إلغاء الانتظار", correct: "تصحيح", reverse: "عكس دفعة", return: "إرجاع صنف", refund: "رد مبلغ", change: "تسليم الباقي", void: "إلغاء الفاتورة" };
+  const labels = { verify: "تأكيد الحوالة", reject: "إلغاء الحوالة المعلّقة", correct: "تصحيح", reverse: "عكس دفعة", return: "إرجاع صنف", refund: "رد مبلغ", change: "تسليم الباقي", void: "إلغاء الفاتورة" };
   const controls = state.voided ? "" : [
-    state.total > 0 && editButton("return", labels.return),
-    state.balance < 0 && editButton("refund", labels.refund),
+    state.total > 0 && !state.pending.length && editButton("return", labels.return),
     state.changeDue > 0 && editButton("change", labels.change),
     state.net === 0 && !state.pending.length && !state.changeDue && editButton("void", labels.void),
   ].filter(Boolean).join("");
@@ -501,11 +501,15 @@ function showReceipt(receipt) {
       <div class="total receipt-main-total"><strong>${state.balance ? balance : "الإجمالي"}</strong><strong class="total-value">${money(state.balance ? Math.abs(state.balance) : state.total)}</strong></div>
       ${state.balance && state.net ? `<div class="receipt-secondary-totals count"><span>الإجمالي ${money(state.total)}</span><span>المدفوع ${money(state.net)}</span></div>` : ""}
       ${state.changeDue ? `<div class="total"><strong>باقٍ للزبون</strong><strong>${money(state.changeDue)}</strong></div>` : ""}
-      <div class="receipt-payment receipt-quick-actions">${receiptPayment(receipt)}</div>
+      <div class="receipt-payment receipt-quick-actions">${receiptPayment(receipt, state, true)}
+        ${state.balance < 0 ? editButton("refund", labels.refund) : ""}</div>
       ${payments(state.pending)}
-      <div class="table-wrap"><table><thead><tr><th>المنتج</th><th>الكمية</th><th>السعر</th><th>المجموع</th></tr></thead>
-        <tbody>${receipt.items.map(item => `<tr><td dir="auto">${displayText(item.name)}${item.grams ? `<br><small>${numbers.format(item.grams)} غ · ${money(item.kilo)} / كغ</small>` : ""}</td><td>${numbers.format(item.quantity)}</td><td>${money(item.price)}</td><td>${money(item.price * item.quantity)}</td></tr>`).join("")}</tbody>
-      </table></div>
+      ${state.refunds.length ? `<div class="total"><strong>تم ردّ</strong>${money(state.refunds.reduce((sum, refund) => sum + refund.amount, 0))}</div>` : ""}
+      ${items.some(item => item.quantity) ? `<div class="table-wrap"><table><thead><tr><th>المنتج</th><th>الكمية</th><th>السعر</th><th>المجموع</th></tr></thead>
+        <tbody>${items.filter(item => item.quantity).map(item => `<tr><td dir="auto">${displayText(item.name)}${item.grams ? `<br><small>${numbers.format(item.grams)} غ · ${money(item.kilo)} / كغ</small>` : ""}</td><td>${numbers.format(item.quantity)}</td><td>${money(item.price)}</td><td>${money(item.price * item.quantity)}</td></tr>`).join("")}</tbody>
+      </table></div>` : ""}
+      ${items.some(item => item.returnedQuantity) ? `<div class="returned-items"><strong>الأصناف المُرجعة</strong><ul>${items.filter(item => item.returnedQuantity).map(item =>
+        `<li><bdi>${displayText(item.name)}</bdi> × ${numbers.format(item.returnedQuantity)} · ${money(item.price * item.returnedQuantity)}</li>`).join("")}</ul></div>` : ""}
       <details class="receipt-extras">
         <summary>خيارات الفاتورة</summary>
         <div class="receipt-tools">${controls}<button class="button soft compact" data-share-bill="${receipt.id}">مشاركة الفاتورة</button></div>
@@ -519,10 +523,12 @@ function showReceipt(receipt) {
 
 async function shareReceipt(receipt) {
   const state = receiptState(receipt);
+  const items = receiptLines(receipt);
   const lines = [
     "دكّان · فاتورة " + receiptNumber(receipt.id),
     date.format(receipt.created),
-    ...receipt.items.map(item => westernDigits(item.name) + " × " + numbers.format(item.quantity) + " · ₪" + decimals.format(item.price * item.quantity / 100)),
+    ...items.filter(item => item.quantity).map(item => westernDigits(item.name) + " × " + numbers.format(item.quantity) + " · ₪" + decimals.format(item.price * item.quantity / 100)),
+    ...items.filter(item => item.returnedQuantity).map(item => "مُرجع: " + westernDigits(item.name) + " × " + numbers.format(item.returnedQuantity)),
     "الإجمالي ₪" + decimals.format(state.total / 100),
     "المدفوع ₪" + decimals.format(state.net / 100),
   ];
@@ -543,6 +549,10 @@ async function shareReceipt(receipt) {
 
 function showPayment(receipt) {
   const state = receiptState(receipt);
+  if (state.pending.length || state.balance <= 0) {
+    showReceipt(receipt);
+    return;
+  }
   openReceiptDialog(`<header class="card-head">
     <div class="head-copy"><h2 id="receipt-title">طريقة الدفع</h2><p><bdi class="receipt-number">${receiptNumber(receipt.id)}</bdi></p></div>
     <strong class="total-value">${money(state.balance)}</strong>
@@ -553,6 +563,7 @@ function showPayment(receipt) {
         ${receipt.customerId ? "" : `<button class="button soft" data-payment-method="debt">${icon("debt")}دين</button>`}
       </div>
       ${[...paymentMethods].filter(([method]) => method !== "cash").map(([method, { name, logo }]) => `<button class="button soft payment-choice" data-payment-method="${method}"><span class="payment-logo"><img src="./payments/${logo}" alt=""></span>${name}</button>`).join("")}
+      <button class="button quiet" data-close>الدفع لاحقاً</button>
     </div>`);
 }
 
@@ -571,20 +582,20 @@ function showLedgerForm(receipt, kind, choice = "") {
   const cash = kind === "payment" && choice === "cash";
   const digital = kind === "payment" && !cash;
   const payment = state.entries.find(entry => entry.id === choice);
-  const returnLines = kind === "return" ? receipt.items.map((item, index) => {
-    const returned = (receipt.ledger ?? []).reduce((sum, entry) => sum + (entry.kind === "return" && entry.lineIndex === index ? entry.quantity : 0), 0);
-    return { name: item.name, price: item.price, index, available: item.quantity - returned };
-  }).filter(item => item.available > 0) : [];
+  const returnLines = kind === "return" ? receiptLines(receipt).filter(item => item.quantity > 0) : [];
   const lineField = returnLines.length ? `<label class="field"><span>الصنف</span><select name="lineIndex">
-    <option value="">مبلغ يدوي</option>${returnLines.map(item => `<option value="${item.index}" data-price="${item.price}" data-limit="${item.available}">${displayText(item.name)} (${numbers.format(item.available)})</option>`).join("")}
+    ${returnLines.map(item => `<option value="${item.index}" data-price="${item.price}" data-limit="${item.quantity}">${displayText(item.name)} (${numbers.format(item.quantity)})</option>`).join("")}<option value="">مبلغ يدوي</option>
     </select></label><label class="field return-quantity" hidden><span>الكمية المعادة</span><input name="quantity" inputmode="numeric" dir="ltr" value="1" maxlength="4"></label>` : "";
+  const excess = kind === "verify" ? Math.min(payment?.amount ?? 0, Math.max(0, (payment?.amount ?? 0) - state.balance)) : 0;
   const fields = {
     payment: paymentField("amount", "المبلغ (₪)", (state.balance / 100).toFixed(2), true) +
       (cash ? paymentField("tendered", "النقد المستلم (اختياري)") + '<output class="cash-change"></output><label class="weighed-toggle change-held" hidden><input name="holdChange" type="checkbox"> لم نسلّم الباقي للزبون</label>' : referenceField),
-    verify: referenceField,
+    verify: referenceField + (excess ? `<label class="weighed-toggle action-note"><input name="acceptExcess" type="checkbox" required><span>تأكيد الحوالة يعني استلام ${money(excess)} زيادة. تأكد أنها وصلت فعلاً.</span></label>` : ""),
     correct: providerField + reasonField,
     reverse: reasonField,
-    return: lineField + paymentField("amount", "قيمة الإرجاع (₪)", "", true) + reasonField,
+    return: lineField + paymentField("amount", "قيمة الإرجاع (₪)", "", true) + reasonField +
+      `<div class="return-refund" hidden><label class="weighed-toggle"><input name="refundNow" type="checkbox"><span>رددت للزبون <output></output></span></label>
+        <label class="field return-refund-method" hidden><span>طريقة ردّ المبلغ</span><select name="refundMethod">${methodOptions()}</select></label></div>`,
     refund: paymentField("amount", "المبلغ المُعاد (₪)", (-state.balance / 100).toFixed(2), true) + providerField + reasonField,
     change: paymentField("amount", "الباقي المُسلّم (₪)", (state.changeDue / 100).toFixed(2), true) + providerField,
     void: reasonField,
@@ -592,15 +603,40 @@ function showLedgerForm(receipt, kind, choice = "") {
   const summary = payment ? payment.amount : state.balance;
   openReceiptDialog(`<header class="card-head"><div class="head-copy"><h2 id="receipt-title">${headings[kind]}</h2></div>
     ${summary > 0 ? money(summary) : ""}<button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button></header>
-    <form class="ledger-form" data-bill="${receipt.id}" data-kind="${kind}" data-choice="${escape(choice)}" data-version="${version}">
+    <form class="ledger-form" data-bill="${receipt.id}" data-kind="${kind}" data-choice="${escape(choice)}" data-version="${version}" data-balance="${state.balance}">
       ${fields[kind] ?? ""}
       <p class="form-error" role="alert" hidden></p>
       <div class="entry-actions">
-        <button class="button primary" type="submit" value="confirmed">${kind === "payment" || kind === "verify" ? "تأكيد الاستلام" : "حفظ"}</button>
+        <button class="button primary" type="submit" value="confirmed">${kind === "return" ? "حفظ الإرجاع" : kind === "payment" || kind === "verify" ? "تأكيد الاستلام" : "حفظ"}</button>
         ${digital ? '<button class="button soft" type="submit" value="pending">بانتظار التحقق</button>' : ""}
         <button class="button quiet" type="button" data-receipt="${receipt.id}">رجوع</button>
       </div>
     </form>`);
+  if (kind === "return") {
+    const form = $("form[data-kind='return']", dialog);
+    form.elements.refundMethod.value = state.verified.at(-1)?.method ?? "cash";
+    updateReturnForm(form);
+  }
+}
+
+function updateReturnForm(form, changedField) {
+  const { lineIndex, quantity, amount, refundNow } = form.elements;
+  const option = lineIndex?.selectedOptions[0];
+  if (option) {
+    const units = Number(quantity.value);
+    $(".return-quantity", form).hidden = !option.value;
+    amount.readOnly = Boolean(option.value);
+    if (option.value) amount.value = Number.isInteger(units) && units > 0 && units <= Number(option.dataset.limit) ?
+      (Number(option.dataset.price) * units / 100).toFixed(2) : "";
+    else if (changedField === lineIndex) amount.value = "";
+  }
+  const value = parsePrice(amount.value) ?? 0;
+  const refund = Math.min(value, Math.max(0, value - Number(form.dataset.balance)));
+  $(".return-refund", form).hidden = !refund;
+  if (!refund) refundNow.checked = false;
+  $(".return-refund output", form).innerHTML = money(refund);
+  $(".return-refund-method", form).hidden = !refundNow.checked;
+  $("button[type=submit]", form).textContent = refundNow.checked ? "حفظ الإرجاع وردّ المبلغ" : "حفظ الإرجاع";
 }
 
 async function confirmPayment(form, status) {
@@ -614,7 +650,7 @@ async function confirmPayment(form, status) {
   const error = $(".form-error", form);
   error.hidden = true;
   if (amount === null || tendered === null || (tendered !== undefined && tendered < amount)) {
-    error.textContent = "أدخل المبلغ الصحيح والنقد المستلم.";
+    error.textContent = kind === "return" ? "تحقّق من الكمية وقيمة الإرجاع." : "أدخل المبلغ الصحيح والنقد المستلم.";
     error.hidden = false;
     return;
   }
@@ -628,6 +664,8 @@ async function confirmPayment(form, status) {
       paymentId: choice, version: Number(form.dataset.version), reference: values.get("reference"),
       reason: values.get("reason"), label: values.get("label"), tendered, holdChange: values.has("holdChange"),
       lineIndex: line ? Number(line) : undefined, quantity: Number(values.get("quantity")),
+      refundMethod: values.has("refundNow") ? values.get("refundMethod") : undefined,
+      acceptExcess: values.has("acceptExcess"),
     });
     if (!receipt) throw new Error("Receipt unavailable");
     receipts = receipts.map(saved => saved.id === id ? receipt : saved);
@@ -637,7 +675,7 @@ async function confirmPayment(form, status) {
       if (dialog.contains(form)) showReceipt(receipt);
       notify(recorded ? "تم الحفظ" : "تغيرت الفاتورة. راجع الدفعات.", !recorded);
     } else {
-      error.textContent = failure === "reference" ? "مرجع الدفع مسجّل مسبقاً." : "تحقق من المبلغ وحالة الفاتورة.";
+      error.textContent = failure === "pending" ? pendingTransferHelp : failure === "reference" ? "مرجع الدفع مسجّل مسبقاً." : "تحقق من المبلغ وحالة الفاتورة.";
       error.hidden = false;
     }
   } catch (failure) {
@@ -808,7 +846,8 @@ async function saveDebtAssignment(panel, receiptId, version, customer) {
     const result = await assignDebt(receiptId, version, customer);
     if (!result.receipt) {
       const error = $(".form-error", panel);
-      error.textContent = "تغيّرت الفاتورة أو أُضيفت إلى دين. افتحها من جديد.";
+      error.textContent = result.error === "pending" ? pendingTransferHelp : result.error === "identity" ?
+        "أضف اسماً أو رقم هاتف لهذا الزبون من صفحة الديون أولاً." : "تغيّرت الفاتورة أو أُضيفت إلى دين. افتحها من جديد.";
       error.hidden = false;
       await refreshReceipts();
       return;
@@ -827,8 +866,9 @@ function showProfileForm({ receipt, profile } = {}) {
   openReceiptDialog(`<header class="card-head"><h2 class="head-copy" id="receipt-title">${title}</h2>
     <button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button></header>
     <form id="debt-profile-form" class="ledger-form">
-      <label class="field"><span>الاسم (اختياري)</span><input name="name" maxlength="80" autocomplete="off" dir="auto" value="${escape(profile?.name ?? "")}"></label>
-      <label class="field"><span>الهاتف (اختياري)</span><input type="tel" name="phone" maxlength="40" autocomplete="off" dir="ltr" value="${escape(profile?.phone ?? "")}"></label>
+      <p class="action-note">اكتب اسم الزبون أو رقم هاتفه حتى تعرف حسابه لاحقاً.</p>
+      <label class="field"><span>اسم الزبون</span><input name="name" maxlength="80" autocomplete="off" dir="auto" value="${escape(profile?.name ?? "")}"></label>
+      <label class="field"><span>رقم الهاتف</span><input type="tel" name="phone" maxlength="40" autocomplete="off" dir="ltr" value="${escape(profile?.phone ?? "")}"></label>
       <p class="form-error" role="alert" hidden></p>
       <div class="entry-actions">
         <button class="button primary" type="submit">${receipt ? "إضافة الدين" : "حفظ الزبون"}</button>
@@ -839,7 +879,14 @@ function showProfileForm({ receipt, profile } = {}) {
   if (receipt) $("#debt-picker-return").onclick = () => showDebtPicker(receipt);
   form.onsubmit = event => {
     event.preventDefault();
-    const details = { name: form.elements.name.value, phone: form.elements.phone.value };
+    const details = { name: form.elements.name.value.trim(), phone: form.elements.phone.value.trim() };
+    if (!details.name && !details.phone) {
+      const error = $(".form-error", form);
+      error.textContent = "أدخل اسم الزبون أو رقم هاتفه.";
+      error.hidden = false;
+      form.elements.name.focus();
+      return;
+    }
     if (receipt) {
       saveDebtAssignment(form, receipt.id, version, details);
       return;
@@ -889,7 +936,8 @@ function showDebtRepayment(id, full) {
       const result = await repayDebt(id, { amount, balance, method: form.elements.method.value, reference: form.elements.reference.value });
       if (!result.receipts) {
         const error = $(".form-error", form);
-        error.textContent = result.error === "changed" ? "تغيّر الرصيد. أعد فتح الدفعة." : "أدخل مبلغاً أكبر من صفر ولا يتجاوز الرصيد.";
+        error.textContent = result.error === "pending" ? pendingTransferHelp : result.error === "changed" ?
+          "تغيّر الرصيد. أعد فتح الدفعة." : "أدخل مبلغاً أكبر من صفر ولا يتجاوز الرصيد.";
         error.hidden = false;
         await refreshReceipts();
         return;
@@ -902,44 +950,46 @@ function showDebtRepayment(id, full) {
   };
 }
 
-function showBackup() {
-  openReceiptDialog(`<header class="card-head"><h2 class="head-copy" id="receipt-title">نسخ احتياطي</h2>
+function showBackup(importing = false) {
+  openReceiptDialog(`<header class="card-head"><h2 class="head-copy" id="receipt-title">${importing ? "استعادة نسخة احتياطية" : "نسخ احتياطي"}</h2>
     <button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button></header>
     <form id="backup-form" class="ledger-form">
-      <label class="field"><span>كلمة مرور النسخة</span><input type="password" name="passphrase" minlength="8" required></label>
-      <label class="field"><span>ملف النسخة للاستعادة</span><input type="file" name="file" accept=".json,application/json"></label>
+      <p class="action-note">${importing ? "اختر ملف دكّان من التنزيلات أو تطبيق الملفات، واكتب نفس كلمة المرور التي استخدمتها عند حفظ النسخة." :
+        "احفظ نسخة من سجلات دكّان. ابحث عن الملف في التنزيلات أو تطبيق الملفات، واحتفظ بكلمة المرور لأنك ستحتاجها عند الاستعادة."}</p>
+      ${importing ? '<label class="field"><span>ملف النسخة</span><input type="file" name="file" accept=".json,application/json" required></label>' : ""}
+      <label class="field"><span>${importing ? "كلمة مرور النسخة" : "كلمة مرور للنسخة (8 أحرف أو أكثر)"}</span><input type="password" name="passphrase" minlength="8" required></label>
       <p class="form-error" role="alert" hidden></p>
+      <p class="action-note backup-status" role="status" hidden></p>
       <div class="entry-actions">
-        <button class="button primary" type="submit" value="export">تنزيل نسخة مشفّرة</button>
-        <button class="button soft" type="submit" value="import">استعادة النسخة</button>
+        <button class="button primary" type="submit">${importing ? "استعادة النسخة" : "تنزيل النسخة"}</button>
+        <button class="button soft backup-switch" type="button">${importing ? "رجوع" : "استعادة نسخة موجودة"}</button>
       </div>
     </form>`);
   const form = $("#backup-form");
+  $(".backup-switch", form).onclick = () => showBackup(!importing);
   form.onsubmit = async event => {
     event.preventDefault();
-    const importing = event.submitter?.value === "import";
-    const file = form.elements.file.files[0];
     const error = $(".form-error", form);
+    const status = $(".backup-status", form);
     error.hidden = true;
-    if (importing && !file) {
-      error.textContent = "اختر ملف النسخة أولاً.";
-      error.hidden = false;
-      return;
-    }
-    const buttons = form.querySelectorAll('button[type="submit"]');
+    status.hidden = true;
+    const buttons = form.querySelectorAll("button");
     buttons.forEach(button => { button.disabled = true; });
     try {
       const secret = form.elements.passphrase.value;
       if (importing) {
-        await restoreShop(await decryptBackup(await file.text(), secret));
+        await restoreShop(await decryptBackup(await form.elements.file.files[0].text(), secret));
         await Promise.all([refreshProducts(), refreshReceipts(), refreshRegister(), refreshProfiles()]);
         for (const type of ["products", "receipts", "register", "profiles"]) channels?.postMessage(type);
+        status.textContent = "تمت استعادة النسخة.";
       } else {
         const content = await encryptBackup(await exportShop(), secret);
-        downloadFile(content, "dukkan-" + businessDay(Date.now()) + ".json", "application/json");
+        const filename = "dukkan-" + businessDay(Date.now()) + ".json";
+        downloadFile(content, filename, "application/json");
+        status.innerHTML = `ابحث عن <bdi>${filename}</bdi> في التنزيلات أو تطبيق الملفات.`;
       }
       form.reset();
-      notify(importing ? "تمت استعادة النسخة" : "تم تجهيز النسخة");
+      status.hidden = false;
     } catch {
       error.textContent = importing ? "تعذّرت الاستعادة. تحقق من كلمة المرور والملف أو من تعارض السجلات." : "تعذّر تنزيل النسخة.";
       error.hidden = false;
@@ -1092,7 +1142,7 @@ async function checkout() {
     selectRecentTab(recentTabs[0]);
     channels?.postMessage("register");
     channels?.postMessage("receipts");
-    notify("حُفظت الفاتورة " + receiptNumber(receipt.id));
+    showPayment(receipt);
   } catch {
     notify("تعذّر حفظ الفاتورة. أعد المحاولة.", true);
   } finally {
@@ -1126,6 +1176,9 @@ class ScannerPanel {
     this.focusStatus = $(".focus-status", this.root);
     this.photoButton = $(".scan-photo", this.root);
     this.photoInput = $(".scan-photo-file", this.root);
+    this.readButton = $(".read-barcode", this.root);
+    this.barcodeButton = $(".enter-barcode", this.root);
+    this.barcodeEntry = $(".barcode-entry", this.root);
     this.focus = null;
     this.camera = new CameraScanner($("video", this.root), $(".aim", this.root), {
       state: (state, torch) => this.setCamera(state, torch),
@@ -1143,7 +1196,7 @@ class ScannerPanel {
         this.retry.hidden = this.status !== "off";
         this.say(message, true);
       },
-      code: (barcode, alternate) => this.acceptCode(barcode, "camera", alternate),
+      code: (barcode, alternate) => this.readCameraCode(barcode, alternate),
     });
     this.status = "off";
     this.booking = false;
@@ -1158,18 +1211,38 @@ class ScannerPanel {
     }
     $(".dismiss-scanner", this.root).onclick = () => hideRegistration();
     this.retry.onclick = () => this.start(true);
+    this.readButton.onclick = () => this.requestCameraRead();
     this.cameraSelect.onchange = () => this.camera.switchCamera(this.cameraSelect.value);
     this.focusButton.onclick = () => {
       if (this.focus) this.applyFocus(!this.focus.locked);
     };
     this.focusSlider.oninput = () => this.showFocusDistance(this.focusSlider.valueAsNumber);
     this.focusSlider.onchange = () => this.applyFocus(true, this.focusSlider.valueAsNumber);
-    this.photoButton.onclick = () => this.photoInput.click();
+    this.photoButton.onclick = () => {
+      this.clearCameraRead();
+      this.updatePause();
+      primeSound();
+      this.photoInput.click();
+    };
     this.photoInput.onchange = () => {
       const file = this.photoInput.files[0];
       this.photoInput.value = "";
       if (file) this.scanPhoto(file);
     };
+    this.barcodeButton.onclick = () => this.setBarcodeEntry(this.barcodeEntry.hidden);
+    $(".cancel-barcode", this.barcodeEntry).onclick = () => {
+      this.setBarcodeEntry(false);
+      this.barcodeButton.focus();
+    };
+    this.barcodeEntry.onsubmit = async event => {
+      event.preventDefault();
+      const input = this.barcodeEntry.elements.barcode;
+      const value = westernDigits(input.value.trim());
+      input.setCustomValidity(value ? "" : "أدخل رقم الباركود.");
+      if (!input.reportValidity()) return;
+      await this.acceptCode(value, "manual");
+    };
+    this.barcodeEntry.elements.barcode.oninput = event => event.target.setCustomValidity("");
     this.torch.onclick = async () => {
       const session = this.camera.session;
       const active = await this.camera.toggleTorch();
@@ -1187,7 +1260,7 @@ class ScannerPanel {
         $(this.mode === "sale" ? ".sale-filter" : ".dismiss-scanner", this.root).focus();
       };
     });
-    $(".add-unknown", this.root).onclick = () => showScannedProductForm(this.barcode);
+    $(".add-unknown", this.root).onclick = () => showProductForSale(this.barcode);
     this.form.onsubmit = event => {
       event.preventDefault();
       this.submitProduct();
@@ -1267,7 +1340,6 @@ class ScannerPanel {
         return;
       }
       const { value, alternate } = typeof result === "string" ? { value: result } : result;
-      this.camera.holdCode(value);
       await this.acceptCode(value, "photo", alternate);
     } catch {
       if (version === this.version) this.say("تعذّر فتح الصورة.", true);
@@ -1291,21 +1363,68 @@ class ScannerPanel {
   }
 
   updatePause() {
-    const paused = Boolean(this.readingPhoto) || !this.entry.hidden || (this.mode === "sale" && (dialog.open || productDialog.open || manualItemDialog.open || saving));
-    this.camera.paused = paused;
-    this.root.classList.toggle("paused", paused);
-    let caption = "وجّه الكاميرا إلى الباركود أو أرقامه";
+    const paused = Boolean(this.readingPhoto) || !this.entry.hidden || !this.barcodeEntry.hidden || (this.mode === "sale" && (dialog.open || productDialog.open || manualItemDialog.open || saving));
+    if (paused || this.status !== "live") this.clearCameraRead();
+    const reading = Boolean(this.cameraReadTimer);
+    this.camera.paused = !reading;
+    this.root.classList.toggle("paused", !reading);
+    this.readButton.hidden = this.status !== "live";
+    this.readButton.disabled = paused || reading || Boolean(this.acceptingCameraCode);
+    this.readButton.textContent = reading ? "جارٍ قراءة الباركود…" : "قراءة الباركود";
+    let caption = reading ? "ضع الباركود داخل الإطار" : "اضغط قراءة الباركود";
     if (this.status === "starting") caption = "جارٍ تشغيل الكاميرا";
-    else if (paused) caption = "المسح متوقف مؤقتاً";
-    else if (this.focus?.locked) caption = "حرّك الباركود حتى يتّضح";
+    else if (reading && this.focus?.locked) caption = "حرّك الباركود حتى يتّضح";
     $(".camera-caption", this.root).textContent = caption;
+  }
+
+  clearCameraRead() {
+    clearTimeout(this.cameraReadTimer);
+    this.cameraReadTimer = undefined;
+  }
+
+  requestCameraRead() {
+    if (this.readButton.disabled || this.status !== "live") return;
+    primeSound();
+    this.say("");
+    this.camera.resetCode();
+    this.cameraReadTimer = setTimeout(() => {
+      this.clearCameraRead();
+      this.updatePause();
+      this.say("لم نقرأ الباركود. قرّبه من الإطار وحاول مرة أخرى أو اكتب رقمه.", true);
+    }, 5000);
+    this.updatePause();
+  }
+
+  async readCameraCode(barcode, alternate) {
+    if (!this.cameraReadTimer) return;
+    this.acceptingCameraCode = true;
+    this.clearCameraRead();
+    this.updatePause();
+    try {
+      await this.acceptCode(barcode, "camera", alternate);
+    } finally {
+      this.acceptingCameraCode = false;
+      this.updatePause();
+    }
+  }
+
+  setBarcodeEntry(open) {
+    this.barcodeEntry.hidden = !open;
+    this.barcodeButton.setAttribute("aria-expanded", String(open));
+    const input = this.barcodeEntry.elements.barcode;
+    if (open) input.focus();
+    else {
+      this.barcodeEntry.reset();
+      input.setCustomValidity("");
+    }
+    this.updatePause();
   }
 
   showEntry(section) {
     for (const panel of [this.form, this.unknown]) panel.hidden = panel !== section;
     this.entry.hidden = false;
     this.root.classList.toggle("entry-active", section === this.form);
-    this.updatePause();
+    this.setBarcodeEntry(false);
   }
 
   clearEntry() {
@@ -1315,7 +1434,7 @@ class ScannerPanel {
     this.root.classList.remove("uncoded", "entry-active");
     if (this.mode === "products") $(".scanner-title", this.root).textContent = "مسح منتج";
     this.form.reset();
-    this.updatePause();
+    this.setBarcodeEntry(false);
   }
 
   close() {
@@ -1340,7 +1459,7 @@ class ScannerPanel {
     if (version !== this.version || (source === "camera" && cameraSession !== this.camera.session)) return;
     if (this.mode === "sale" && (saving || dialog.open || productDialog.open || manualItemDialog.open)) return;
     this.say("");
-    if (source) scanFeedback();
+    if (source !== "manual") scanFeedback();
     if (this.mode === "products") {
       if (product) {
         this.clearEntry();
@@ -1407,11 +1526,16 @@ class ScannerPanel {
     const cancel = $(".cancel-entry", this.form);
     this.booking = submit.disabled = cancel.disabled = true;
     try {
-      await saveProduct(product, Boolean(this.edit));
+      const forSale = this.addAfterSaving;
+      const next = await saveProduct(product, Boolean(this.edit), forSale ? this.saleId : undefined);
+      if (next) {
+        applyRegister(next);
+        channels?.postMessage("register");
+      }
       if (version === this.version) {
-        if (this.addAfterSaving) {
-          await addToCart(product);
+        if (forSale) {
           hideRegistration();
+          notify("تم حفظ المنتج وإضافته للسلة · " + name);
         } else {
           if (productCameraRequested) this.clearEntry();
           else hideRegistration();
@@ -1424,7 +1548,8 @@ class ScannerPanel {
       channels?.postMessage("products");
       navigator.storage?.persist?.().catch(() => {});
     } catch (failure) {
-      error.textContent = failure.name === "ConstraintError" ? "هذا الباركود مسجّل مسبقاً. افتح المنتج من الدليل لتعديله." : "تعذّر حفظ المنتج. حاول مرة أخرى.";
+      error.textContent = failure.name === "ConstraintError" ? "هذا الباركود مسجّل مسبقاً. افتح المنتج من الدليل لتعديله." :
+        failure.name === "SaleChangedError" ? "تغيّرت السلة. أغلق النافذة وافتح المنتج من جديد." : "تعذّر حفظ المنتج. حاول مرة أخرى.";
       error.hidden = false;
       refreshProducts();
     } finally {
@@ -1444,13 +1569,19 @@ function showRegistration(startCamera = false) {
   } else productScanner.camera.stop();
 }
 
-function showScannedProductForm(barcode) {
+function showProductForSale(barcode, details) {
+  if (!register) return;
   productCameraRequested = false;
   productScanner.close();
   productScanner.addAfterSaving = true;
+  productScanner.saleId = register.active.id;
   if (!productDialog.open) productDialog.showModal();
   saleScanner.clearEntry();
   productScanner.openForm(barcode);
+  if (details) {
+    productScanner.form.elements.name.value = details.name;
+    productScanner.form.elements.price.value = details.price;
+  }
 }
 
 function hideRegistration() {
@@ -1480,15 +1611,7 @@ dialog.addEventListener("submit", event => {
 });
 dialog.addEventListener("input", event => {
   const form = event.target.closest("form[data-kind][data-bill]");
-  if (form?.elements.lineIndex) {
-    const option = form.elements.lineIndex.selectedOptions[0];
-    const quantity = Number(form.elements.quantity.value);
-    $(".return-quantity", form).hidden = !option.value;
-    form.elements.amount.readOnly = Boolean(option.value);
-    if (option.value) form.elements.amount.value = Number.isInteger(quantity) && quantity > 0 && quantity <= Number(option.dataset.limit) ?
-      (Number(option.dataset.price) * quantity / 100).toFixed(2) : "";
-    else if (event.target === form.elements.lineIndex) form.elements.amount.value = "";
-  }
+  if (form?.dataset.kind === "return") updateReturnForm(form, event.target);
   if (!form?.elements.tendered) return;
   const amount = parsePrice(form.elements.amount.value);
   const tendered = parsePrice(form.elements.tendered.value);
@@ -1543,7 +1666,7 @@ $("#register-uncoded").onclick = () => {
   productScanner.openForm("");
 };
 $("#checkout").onclick = checkout;
-$("#shop-backup").onclick = showBackup;
+$("#shop-backup").onclick = () => showBackup();
 $("#shift-report").onclick = () => showShift();
 $("#accounts-shift").onclick = () => showShift();
 $("#nav-more").onclick = () => {
@@ -1573,6 +1696,12 @@ $("#parked-carts").onclick = showParkedCarts;
 manualItemToggle.onclick = () => setManualItemOpen(true);
 $("#manual-item-cancel").onclick = () => setManualItemOpen(false);
 $("#manual-item-close").onclick = () => setManualItemOpen(false);
+$("#save-manual-product").onclick = () => {
+  const { name, price } = manualItemForm.elements;
+  const details = { name: name.value, price: price.value };
+  setManualItemOpen(false);
+  showProductForSale("", details);
+};
 manualItemForm.oninput = updateWeightFields;
 manualItemForm.onsubmit = async event => {
   event.preventDefault();

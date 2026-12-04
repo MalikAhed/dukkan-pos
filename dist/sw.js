@@ -1,7 +1,8 @@
-const cacheName = "dukkan-app-2026-12-03-16";
+const cacheName = "dukkan-app-2026-12-04-1";
 const relativeFiles = [
   "index.html", "styles.css", "app.js", "data.js", "ledger.js", "backup.js", "scanner.js", "decoder-worker.js",
-  "barcode-digit-worker.js", "barcode-digit-model.js", "barcode-number.js",
+  "barcode-number.js",
+  "audio/store-scanner-beep-sound-effect.mp3",
   "app.webmanifest", "favicon.svg", "icon-192.png", "icon-512.png",
   "payments/bank-of-palestine.png", "payments/palpay.svg", "payments/jawwal-pay.png",
   "vendor/zxing/reader/index.js", "vendor/zxing/share.js", "vendor/zxing/reader/zxing_reader.wasm",

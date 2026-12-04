@@ -54,26 +54,56 @@ export async function getProduct(key) {
   return product?.barcode ? product : query("products", "readonly", store => store.index("aliases").get(key));
 }
 
-export async function saveProduct(product, edit) {
+export function addSaleItem(items, sale, product) {
+  const key = product.key ?? sale.nextManualKey--;
+  const item = items.get(key);
+  if (item && item.quantity >= 9999) return false;
+  items.set(key, item ? { ...item, quantity: item.quantity + 1 } : { ...product, quantity: 1 });
+  return true;
+}
+
+export async function saveProduct(product, edit, saleId) {
   const database = await opening;
   return new Promise((resolve, reject) => {
-    const transaction = database.transaction("products", "readwrite");
+    const transaction = database.transaction(saleId ? ["products", "shop"] : ["products"], "readwrite");
     const store = transaction.objectStore("products");
     const aliases = store.index("aliases");
     const checks = [product.key, ...(product.aliasKeys ?? [])].flatMap(key => [store.getKey(key), aliases.getKey(key)]);
-    let remaining = checks.length;
-    let conflict = false;
+    const shop = saleId && transaction.objectStore("shop");
+    const activeRegister = shop && shop.get("register");
+    let remaining = checks.length + Number(Boolean(shop));
+    let failure;
+    function writeProduct() {
+      if (--remaining) return;
+      if (shop) {
+        const register = activeRegister.result;
+        if (register?.active.id !== saleId) {
+          failure = new DOMException("Sale changed", "SaleChangedError");
+          transaction.abort();
+          return;
+        }
+        const items = new Map(register.active.entries);
+        if (!addSaleItem(items, register.active, product)) {
+          failure = new Error("Sale quantity limit");
+          transaction.abort();
+          return;
+        }
+        register.active.entries = [...items];
+        register.version++;
+        shop.put(register);
+      }
+      if (edit) store.put(product);
+      else store.add(product);
+    }
+    if (activeRegister) activeRegister.onsuccess = writeProduct;
     for (const check of checks) check.onsuccess = () => {
       if (check.result !== undefined && check.result !== product.key) {
-        conflict = true;
+        failure = new DOMException("Barcode already registered", "ConstraintError");
         transaction.abort();
-      } else if (--remaining === 0) {
-        if (edit) store.put(product);
-        else store.add(product);
-      }
+      } else writeProduct();
     };
-    transaction.oncomplete = () => resolve(product.key);
-    transaction.onabort = () => reject(conflict ? new DOMException("Barcode already registered", "ConstraintError") : transaction.error);
+    transaction.oncomplete = () => resolve(activeRegister?.result);
+    transaction.onabort = () => reject(failure ?? transaction.error);
   });
 }
 export const saveReceipt = receipt => query("receipts", "readwrite", store => store.add(receipt));
@@ -109,14 +139,17 @@ export const readProfiles = () => query("profiles", "readonly", store => store.g
 
 export function createProfile(details) {
   const profile = { id: newId(), ...profileDetails(details), created: Date.now() };
+  if (!profile.name && !profile.phone) return Promise.resolve(undefined);
   return query("profiles", "readwrite", store => store.add(profile)).then(() => profile);
 }
 
 export function updateProfile(id, details) {
+  const fields = profileDetails(details);
+  if (!fields.name && !fields.phone) return Promise.resolve(undefined);
   return query("profiles", "readwrite", store => {
     const request = store.get(id);
     request.onsuccess = () => {
-      if (request.result) store.put({ ...request.result, ...profileDetails(details) });
+      if (request.result) store.put({ ...request.result, ...fields });
     };
     return request;
   });
@@ -143,8 +176,8 @@ export function assignDebt(receiptId, version, customer) {
         return;
       }
       const link = profile => {
-        if (!profile) {
-          done({ error: "missing" });
+        if (!profile || (!profile.name && !profile.phone)) {
+          done({ error: profile ? "identity" : "missing" });
           return;
         }
         const result = receiptAction(receipt, { kind: "credit", label: profileName(profile), customerId: profile.id }, newId(), Date.now());
@@ -375,7 +408,16 @@ export async function recordReceiptEvent(id, action) {
     request.onsuccess = () => {
       receipt = request.result;
       if (!receipt) return;
-      result = receiptAction(receipt, action, newId(), Date.now());
+      const at = Date.now();
+      result = receiptAction(receipt, action, newId(), at);
+      if (result.receipt && action.kind === "return" && action.refundMethod) {
+        const { balance } = receiptState(result.receipt);
+        if (balance < 0) {
+          result = receiptAction(result.receipt, {
+            kind: "refund", amount: Math.min(-balance, result.receipt.ledger.at(-1).amount), method: action.refundMethod, reason: action.reason,
+          }, newId(), at);
+        }
+      }
       if (result.receipt) store.put(result.receipt);
     };
     transaction.oncomplete = () => resolve({ receipt: result?.receipt ?? receipt, recorded: Boolean(result?.receipt), error: result?.error });

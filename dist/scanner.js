@@ -2,6 +2,7 @@ import { productKey } from "./data.js";
 import { expandUpcE, shortUpcE, validRetailCheckDigit } from "./barcode-number.js";
 
 const nativeFormats = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "code_93", "itf", "codabar", "qr_code", "data_matrix"];
+const readPrintedNumbers = false;
 
 let decoder;
 let decoderFailed = false;
@@ -149,6 +150,12 @@ export class CameraScanner {
     this.digitCandidate = null;
   }
 
+  resetCode() {
+    this.lastSeen = null;
+    this.digitCandidate = null;
+    this.frame = 0;
+  }
+
   async start(deviceId = preferredCamera) {
     this.stop();
     const session = this.session;
@@ -215,7 +222,7 @@ export class CameraScanner {
 
   initializeDecoder() {
     warmBarcodeReader();
-    warmDigitReader();
+    if (readPrintedNumbers) warmDigitReader();
     if (!this.nativeCheck) {
       this.nativeCheck = (async () => {
         try {
@@ -381,8 +388,8 @@ export class CameraScanner {
       if (!this.isPaused && !this.accepting && this.video.readyState >= 2) {
         const barcodeInterval = this.lastSeen ? 66 : this.barcode.time > 14 ? 48 : 30;
         if (this.native || decoder) this.runReader(this.barcode, now, barcodeInterval, () => this.readBarcode());
-        if (digitReader && !digitJob) this.runReader(this.digits, now, this.lastSeen ? 240 : 110, () => this.readDigits(now));
-        if (decoderFailed && digitReaderFailed && !this.native) {
+        if (readPrintedNumbers && digitReader && !digitJob) this.runReader(this.digits, now, this.lastSeen ? 240 : 110, () => this.readDigits(now));
+        if (decoderFailed && !this.native && (!readPrintedNumbers || digitReaderFailed)) {
           this.stop();
           this.handlers.error("تعذّر تحميل قارئ الباركود. أعد تحميل الصفحة.");
           return;
@@ -416,8 +423,11 @@ export class CameraScanner {
     const displayHeight = this.video.clientHeight;
     const scale = Math.max(displayWidth / sourceWidth, displayHeight / sourceHeight);
     if (!scale || !Number.isFinite(scale)) return false;
-    const width = Math.min(sourceWidth, Math.round((wide ? displayWidth : this.aim.clientWidth * 1.35) / scale));
-    const height = Math.min(sourceHeight, Math.round((wide ? displayHeight : this.aim.clientHeight * 1.5) / scale));
+    const cropWidth = this.aim.clientWidth;
+    const cropHeight = this.aim.clientHeight;
+    const taller = Math.min(displayHeight * 0.78, Math.max(cropHeight * 2.5, cropWidth * 0.55));
+    const width = Math.min(sourceWidth, Math.round(cropWidth / scale));
+    const height = Math.min(sourceHeight, Math.round((wide ? taller : cropHeight) / scale));
     if (!width || !height) return false;
     const ratio = Math.min(1, (printed ? 920 : wide ? 1120 : 840) / Math.max(width, height), printed ? 520 / Math.min(width, height) : 1);
     const outputWidth = Math.round(width * ratio);
@@ -472,6 +482,7 @@ export class CameraScanner {
       canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
       canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
       context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      if (!readPrintedNumbers) return await this.decodeBarcodeCapture(capture, true);
       const readings = [this.decodeBarcodeCapture(capture, true), this.readPhotoDigits(capture)];
       return await Promise.any(readings.map(async reading => {
         const result = await reading;
@@ -502,8 +513,8 @@ export class CameraScanner {
     return { barcode: upcE ? { value: expanded, alternate: value } : value, checked: checked || upcE };
   }
 
-  holdCode(value, now = performance.now(), reader) {
-    this.lastSeen = { key: productKey(value), at: now, readers: new Set(reader ? [reader] : []), misses: new Map() };
+  holdCode(value, now, reader) {
+    this.lastSeen = { key: productKey(value), at: now, readers: new Set([reader]), misses: new Map() };
   }
 
   async readDigits(now) {
