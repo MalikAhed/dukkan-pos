@@ -37,3 +37,14 @@ test("returned quantities reduce the remaining items without rewriting the origi
   assert.equal(full.items[0].quantity, 2);
   assert.equal(receiptAction(full, action, "extra-return", 3).error, "amount");
 });
+
+test("a linked bill becomes debt only after credit is recorded for its customer", () => {
+  const linked = { ...sale, customerId: "regular" };
+  assert.equal(receiptState(linked).credit, "");
+  const credit = { kind: "credit", customerId: "regular", label: "أحمد" };
+  assert.equal(receiptAction(linked, { ...credit, customerId: "other" }, "debt", 1).error, "invalid");
+  const debt = receiptAction(linked, credit, "debt", 1).receipt;
+  assert.equal(debt.customerId, "regular");
+  assert.equal(receiptState(debt).credit, "أحمد");
+  assert.equal(receiptAction(debt, credit, "second-debt", 2).error, "invalid");
+});

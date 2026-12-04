@@ -1,5 +1,5 @@
 import { CameraScanner, warmBarcodeReader } from "./scanner.js";
-import { readProducts, readReceipts, getProduct, saveProduct, addSaleItem, newUncodedProductKey, readRegister, updateRegister, parkRegister, finishRegister, recordReceiptEvent, readProfiles, createProfile, updateProfile, assignDebt, repayDebt, exportShop, restoreShop, getShopRecord, changeShopRecord, westernDigits, productKey, parsePrice } from "./data.js";
+import { readProducts, readReceipts, getProduct, saveProduct, addSaleItem, newUncodedProductKey, readRegister, updateRegister, parkRegister, finishRegister, recordReceiptEvent, readProfiles, saveCustomer, completeCustomer, customerPhoneKey, assignDebt, repayDebt, exportShop, restoreShop, getShopRecord, changeShopRecord, westernDigits, productKey, parsePrice } from "./data.js";
 import { balanceDue, profileName, receiptLines, receiptState } from "./ledger.js";
 import { encryptBackup, decryptBackup, downloadFile } from "./backup.js";
 
@@ -10,6 +10,7 @@ const icons = {
   receipt: '<path d="M5 3l2.3 1.4L9.7 3 12 4.4 14.3 3l2.4 1.4L19 3v18l-2.3-1.4-2.4 1.4-2.3-1.4-2.3 1.4-2.4-1.4L5 21V3Zm4 6h6m-6 4h6"/>',
   scan: '<path d="M8 4H5a1 1 0 0 0-1 1v3m12-4h3a1 1 0 0 1 1 1v3m0 8v3a1 1 0 0 1-1 1h-3m-8 0H5a1 1 0 0 1-1-1v-3m4-6v4m4-4v4m4-4v4"/>',
   camera: '<path d="M7 7l1.6-3h6.8L17 7h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h3Z"/><circle cx="12" cy="12.5" r="3"/>',
+  "camera-switch": '<path d="M5 7h4l1-2h4l1 2h4a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><path d="M8 12h8m-2-2 2 2-2 2m2 2H8m2-2-2 2 2 2"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   edit: '<path d="m14.5 5.5 4 4M4 20l4.5-1 11-11a2.8 2.8 0 0 0-4-4l-11 11L4 20Z"/>',
@@ -137,8 +138,7 @@ function refreshProfiles() {
   return readProfiles().then(records => {
     records.sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
     profiles = new Map(records.map((profile, index) => [profile.id, { ...profile, tone: index % 8 }]));
-    renderDebts();
-    renderReceiptList();
+    renderReceipts();
   }).catch(() => { notify("تعذّر فتح حسابات الديون.", true); });
 }
 
@@ -315,7 +315,7 @@ function receiptPayment(receipt, state = receiptState(receipt), inDetails = fals
     const names = [...new Set(state.verified.map(payment => methodName(payment.method)))];
     return `<span class="payment-method">${icon("check")}${state.changeDue ? "باقٍ للزبون" : names.length > 1 ? "دفع مختلط" : names[0] ?? "تم الدفع"}</span>`;
   }
-  if (receipt.customerId) {
+  if (state.credit && receipt.customerId) {
     return `<button class="button quiet compact debt-receipt-link" data-debt-account="${escape(receipt.customerId)}">${icon("debt")}دين</button>`;
   }
   const status = state.net ? "مدفوع جزئياً" : "";
@@ -325,7 +325,10 @@ function receiptPayment(receipt, state = receiptState(receipt), inDetails = fals
 function receiptsTable(records, emptyMessage = "لا توجد فواتير") {
   if (!records.length) return empty(emptyMessage);
   return `<div class="table-wrap"><table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الإجمالي</th><th>الدفع</th></tr></thead><tbody>
-  ${records.map(receipt => `<tr><td><button class="button soft compact" data-receipt="${receipt.id}" aria-label="عرض الفاتورة ${receiptNumber(receipt.id)}"><bdi class="receipt-number">${receiptNumber(receipt.id)}</bdi></button></td><td class="receipt-time">${date.format(receipt.created)}</td><td>${money(receiptState(receipt).total)}</td><td>${receiptPayment(receipt)}</td></tr>`).join("")}</tbody></table></div>`;
+  ${records.map(receipt => {
+    const profile = profiles.get(receipt.customerId);
+    return `<tr><td><button class="button soft compact" data-receipt="${receipt.id}" aria-label="عرض الفاتورة ${receiptNumber(receipt.id)}"><bdi class="receipt-number">${receiptNumber(receipt.id)}</bdi></button>${profile ? `<div class="count receipt-customer">${profileTitle(profile)}</div>` : ""}</td><td class="receipt-time">${date.format(receipt.created)}</td><td>${money(receiptState(receipt).total)}</td><td>${receiptPayment(receipt)}</td></tr>`;
+  }).join("")}</tbody></table></div>`;
 }
 
 function renderReceiptList() {
@@ -333,12 +336,11 @@ function renderReceiptList() {
   const query = westernDigits(receiptSearch.value).trim().toLowerCase();
   const matched = receipts.map(receipt => ({ receipt, state: receiptState(receipt) })).filter(({ receipt, state }) => {
     const profile = profiles.get(receipt.customerId);
-    const name = profile ? profileName(profile) : state.credit;
-    const match = !query || [receiptNumber(receipt.id), decimals.format(state.total / 100), date.format(receipt.created), name,
+    const match = !query || (profile && customerMatches(profile, query)) || [receiptNumber(receipt.id), decimals.format(state.total / 100), date.format(receipt.created), state.credit,
       ...state.entries.map(payment => payment.reference)].some(value => String(value ?? "").toLowerCase().includes(query));
     if (!match) return false;
     if (filter === "all") return true;
-    if (filter === "pending") return state.balance > 0 && !receipt.customerId;
+    if (filter === "pending") return state.balance > 0 && !state.credit;
     if (filter === "paid") return !state.voided && state.balance <= 0;
     if (filter === "credit") return state.balance > 0 && state.credit;
     if (filter === "verification") return state.pending.length > 0;
@@ -367,7 +369,7 @@ function renderReceipts() {
   for (const receipt of receipts) {
     const state = receiptState(receipt);
     if (!state.voided && state.balance <= 0) paid.push(receipt);
-    if (state.balance > 0 && !receipt.customerId) waiting.push(receipt);
+    if (state.balance > 0 && !state.credit) waiting.push(receipt);
     if (waiting.length >= 4 && paid.length >= 4) break;
   }
   $("#waiting-receipts").innerHTML = receiptsTable(waiting.slice(0, 4), "لا توجد فواتير بانتظار الدفع");
@@ -477,6 +479,7 @@ function showPriceOverride(index) {
 
 function showReceipt(receipt) {
   const state = receiptState(receipt);
+  const profile = profiles.get(receipt.customerId);
   const items = receiptLines(receipt);
   const balance = state.balance < 0 ? "مبلغ للرد" : "المتبقي";
   const editButton = (kind, label, paymentId = "") => `<button class="button soft compact" data-ledger-action="${kind}" data-bill="${receipt.id}" data-entry="${paymentId}">${kind === "correct" ? icon("edit") : ""}${label}</button>`;
@@ -498,6 +501,7 @@ function showReceipt(receipt) {
     <div class="head-copy"><h2 id="receipt-title">فاتورة <bdi class="receipt-number">${receiptNumber(receipt.id)}</bdi></h2><p>${date.format(receipt.created)}</p></div>
     <button class="icon-button" data-close title="إغلاق" aria-label="إغلاق">${icon("x")}</button></header>
     <div class="receipt-body">
+      ${profile ? `<button class="button quiet compact receipt-profile" data-debt-account="${escape(profile.id)}">${icon("person")}${profileTitle(profile)}</button>` : ""}
       <div class="total receipt-main-total"><strong>${state.balance ? balance : "الإجمالي"}</strong><strong class="total-value">${money(state.balance ? Math.abs(state.balance) : state.total)}</strong></div>
       ${state.balance && state.net ? `<div class="receipt-secondary-totals count"><span>الإجمالي ${money(state.total)}</span><span>المدفوع ${money(state.net)}</span></div>` : ""}
       ${state.changeDue ? `<div class="total"><strong>باقٍ للزبون</strong><strong>${money(state.changeDue)}</strong></div>` : ""}
@@ -549,18 +553,19 @@ async function shareReceipt(receipt) {
 
 function showPayment(receipt) {
   const state = receiptState(receipt);
+  const profile = profiles.get(receipt.customerId);
   if (state.pending.length || state.balance <= 0) {
     showReceipt(receipt);
     return;
   }
   openReceiptDialog(`<header class="card-head">
-    <div class="head-copy"><h2 id="receipt-title">طريقة الدفع</h2><p><bdi class="receipt-number">${receiptNumber(receipt.id)}</bdi></p></div>
+    <div class="head-copy"><h2 id="receipt-title">طريقة الدفع</h2><p><bdi class="receipt-number">${receiptNumber(receipt.id)}</bdi>${profile ? ` · ${profileTitle(profile)}` : ""}</p></div>
     <strong class="total-value">${money(state.balance)}</strong>
     <button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button></header>
     <div class="payment-options" data-payment-receipt="${receipt.id}">
       <div class="payment-quick-choices">
         <button class="button soft" data-payment-method="cash">${icon("cash")}نقداً</button>
-        ${receipt.customerId ? "" : `<button class="button soft" data-payment-method="debt">${icon("debt")}دين</button>`}
+        ${state.credit ? "" : `<button class="button soft" data-payment-method="debt">${icon("debt")}دين</button>`}
       </div>
       ${[...paymentMethods].filter(([method]) => method !== "cash").map(([method, { name, logo }]) => `<button class="button soft payment-choice" data-payment-method="${method}"><span class="payment-logo"><img src="./payments/${logo}" alt=""></span>${name}</button>`).join("")}
       <button class="button quiet" data-close>الدفع لاحقاً</button>
@@ -703,29 +708,29 @@ function debtAccounts() {
     if (!account) continue;
     const state = receiptState(receipt);
     account.bills.push({ receipt, state });
-    account.balance += Math.max(0, state.balance);
+    if (state.credit) account.balance += Math.max(0, state.balance);
   }
   return [...accounts.values()].sort((a, b) =>
     b.balance - a.balance || profileName(a.profile).localeCompare(profileName(b.profile), "ar"));
 }
 
-function debtMatch(profile, query) {
+function customerMatches(profile, query) {
   const term = searchText(query);
-  const digits = term.replace(/\D/g, "");
+  const digits = customerPhoneKey(term);
   return !term || searchText(profileName(profile)).includes(term) || searchText(profile.phone).includes(term) ||
-    (digits && !/[^\d+\s()-]/.test(term) && profile.phone.replace(/\D/g, "").includes(digits));
+    Boolean(digits && (customerPhoneKey(profile.phone).includes(digits) || profile.phone.replace(/\D/g, "").includes(term.replace(/\D/g, ""))));
 }
 
 function debtRows(accounts, query, choosing = false) {
-  const matches = accounts.filter(({ profile }) => debtMatch(profile, query));
+  const matches = accounts.filter(({ profile }) => customerMatches(profile, query));
   if (!matches.length) return empty(query ? "لا توجد نتائج" : "لا يوجد زبائن");
-  const action = choosing ? "data-assign-debt" : "data-debt-account";
-  return matches.map(({ profile, balance, bills }) => `
-    <button class="debt-row" ${action}="${escape(profile.id)}">
+  const action = choosing ? "data-pick-customer" : "data-debt-account";
+  return matches.map(({ profile, balance }) => `
+    <button type="button" class="debt-row" ${action}="${escape(profile.id)}">
       ${profileAvatar(profile)}
       <span class="debt-person"><strong>${profileTitle(profile)}</strong>
         ${profile.name && profile.phone ? `<bdi class="count" dir="ltr">${displayText(profile.phone)}</bdi>` : ""}</span>
-      <span class="${balance ? "debt-amount" : "count"}">${balance ? money(balance) : bills.length ? "مسدّد" : "لا دين"}</span>
+      <span class="${balance ? "debt-amount" : "count"}">${balance ? money(balance) : "لا دين"}</span>
       ${icon("back")}
     </button>`).join("");
 }
@@ -757,7 +762,6 @@ function renderDebts() {
   }
   const { profile, balance, bills } = selected;
   const repayments = debtRepayments(bills);
-  const pending = bills.reduce((sum, entry) => sum + entry.state.pending.reduce((value, payment) => value + payment.amount, 0), 0);
   panel.innerHTML = `
     <button class="button quiet debt-back" data-debt-back>${icon("back")}كل الزبائن</button>
     <header class="page-heading receipt-page-heading">
@@ -768,21 +772,20 @@ function renderDebts() {
       <button class="button soft compact" data-edit-debt-profile="${escape(profile.id)}">${icon("edit")}تعديل الزبون</button>
     </header>
     <section class="card debt-balance">
-      <div class="total"><strong>المتبقي</strong><strong class="total-value">${money(balance)}</strong></div>
-      ${pending ? `<div class="total count"><span>بانتظار التحقق</span>${money(pending)}</div>` : ""}
+      <div class="total"><strong>الدين المتبقي</strong><strong class="total-value">${money(balance)}</strong></div>
       ${balance ? `<div class="entry-actions">
         <button class="button primary" data-debt-repay="${escape(profile.id)}" data-full="true">تسديد الكل</button>
         <button class="button soft" data-debt-repay="${escape(profile.id)}">دفعة جزئية</button>
-      </div>` : bills.length ? '<span class="count">الحساب مسدّد</span>' : ""}
+      </div>` : ""}
     </section>
-    <details class="card records debt-history disclosure">
+    <details class="card records debt-history disclosure" open>
       <summary>سجل الحساب</summary>
       <h2 class="debt-history-title">الفواتير</h2>
       ${bills.length ? `<div class="table-wrap"><table>
-        <thead><tr><th>الفاتورة</th><th>التاريخ</th><th>المتبقي</th></tr></thead>
+        <thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الإجمالي</th><th>الحالة</th></tr></thead>
         <tbody>${bills.map(({ receipt, state }) => `<tr>
           <td><button class="button soft compact" data-receipt="${receipt.id}" aria-label="عرض الفاتورة ${receiptNumber(receipt.id)}"><bdi class="receipt-number">${receiptNumber(receipt.id)}</bdi></button></td>
-          <td>${date.format(receipt.created)}</td><td>${state.voided ? "ملغاة" : state.balance > 0 ? money(state.balance) : "مسدّدة"}</td>
+          <td>${date.format(receipt.created)}</td><td>${money(state.total)}</td><td>${state.voided ? "ملغاة" : state.pending.length ? "حوالة قيد التحقق" : state.balance < 0 ? "مبلغ للرد" : state.balance === 0 ? "مدفوعة" : state.credit ? `دين ${money(state.balance)}` : "بانتظار الدفع"}</td>
         </tr>`).join("")}</tbody></table></div>` : empty("لا توجد فواتير لهذا الزبون")}
       ${repayments.length ? `<h2 class="debt-history-title">الدفعات</h2>
       <div class="table-wrap"><table>
@@ -802,28 +805,44 @@ function showDebtProfile(id) {
   window.scrollTo(0, 0);
 }
 
-function showDebtPicker(receipt) {
-  const version = receipt.ledger?.length ?? 0;
+function showCustomerPicker({ sale, receipt }) {
+  const account = receipt?.customerId && profiles.get(receipt.customerId);
+  const accounts = debtAccounts();
   openReceiptDialog(`<header class="card-head">
-    <div class="head-copy"><h2 id="receipt-title">إضافة دين</h2><p><bdi class="receipt-number">${receiptNumber(receipt.id)}</bdi></p></div>
-    <strong class="total-value">${money(balanceDue(receipt))}</strong>
+    <div class="head-copy"><h2 id="receipt-title">${sale ? "اختر زبون الفاتورة" : "إضافة دين"}</h2>${receipt ? `<p><bdi class="receipt-number">${receiptNumber(receipt.id)}</bdi></p>` : ""}</div>
+    <strong class="total-value">${money(sale ? sale.total : balanceDue(receipt))}</strong>
     <button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button>
-    </header><div class="ledger-form" id="debt-picker" data-bill="${receipt.id}" data-version="${version}">
-      <div class="debt-picker-tools">
-        <label class="search">${icon("search")}<input type="search" aria-label="البحث عن حساب دين" placeholder="ابحث بالاسم أو الهاتف"></label>
-        <button class="button soft compact" data-debt-new="${receipt.id}">${icon("plus")}زبون جديد</button>
-      </div>
+    </header><div class="ledger-form" id="customer-picker">
+      ${account ? `<p class="action-note">تسجيل المبلغ المتبقي على حساب ${profileTitle(account)}</p>
+        <button class="button primary" data-pick-customer="${escape(account.id)}">تسجيل الدين</button>` :
+        `<div class="debt-picker-tools">
+          <label class="search">${icon("search")}<input type="search" aria-label="البحث عن زبون" placeholder="ابحث بالاسم أو الهاتف"></label>
+          <button class="button soft compact" data-new-customer>${icon("plus")}زبون جديد</button>
+        </div><div class="debt-picker-results">${debtRows(accounts, "", true)}</div>`}
       <p class="form-error" role="alert" hidden></p>
-      <div class="debt-picker-results">${debtRows(debtAccounts(), "", true)}</div>
     </div>`);
-  const search = $("#debt-picker input");
-  search.oninput = () => {
-    if ($("#debt-picker").dataset.saving) return;
-    $(".debt-picker-results").innerHTML = debtRows(debtAccounts(), search.value.trim(), true);
+  const panel = $("#customer-picker");
+  const search = $("input", panel);
+  if (search) search.oninput = () => {
+    if (!panel.dataset.saving) $(".debt-picker-results", panel).innerHTML = debtRows(accounts, search.value.trim(), true);
+  };
+  panel.onclick = event => {
+    const action = event.target.closest("button");
+    if (!action || panel.dataset.saving) return;
+    if (action.hasAttribute("data-new-customer")) showProfileForm({ sale, receipt });
+    else if (action.dataset.pickCustomer) selectCustomer(panel, { sale, receipt }, action.dataset.pickCustomer);
   };
 }
 
-async function debtTask(panel, task) {
+function selectCustomer(panel, { sale, receipt }, id) {
+  const profile = profiles.get(id);
+  if (!profile) return;
+  if (!completeCustomer(profile)) showProfileForm({ sale, receipt, profile });
+  else if (sale) saveCheckout(panel, sale, { id });
+  else saveDebtAssignment(panel, receipt, { id });
+}
+
+async function customerTask(panel, task) {
   if (panel.dataset.saving) return;
   panel.dataset.saving = "yes";
   const buttons = panel.querySelectorAll("button");
@@ -841,14 +860,30 @@ async function debtTask(panel, task) {
   }
 }
 
-async function saveDebtAssignment(panel, receiptId, version, customer) {
-  await debtTask(panel, async () => {
-    const result = await assignDebt(receiptId, version, customer);
+async function customerError(panel, result, choose) {
+  const error = $(".form-error", panel);
+  const suggestions = $(".customer-matches", panel);
+  error.textContent = result.error === "pending" ? pendingTransferHelp : result.error === "identity" ?
+    "أدخل اسم الزبون ورقم هاتفه الصحيح." : result.error === "phone" ?
+      "رقم الهاتف مسجّل. اختر الحساب الموجود." : "تغيّرت البيانات. أغلق النافذة وحاول مرة أخرى.";
+  error.hidden = false;
+  if (!suggestions) return;
+  suggestions.hidden = true;
+  if (result.error !== "phone" || !choose) return;
+  await refreshProfiles();
+  suggestions.innerHTML = debtRows(debtAccounts().filter(({ profile }) => result.matches.includes(profile.id)), "", true);
+  suggestions.hidden = false;
+  suggestions.onclick = event => {
+    const id = event.target.closest("[data-pick-customer]")?.dataset.pickCustomer;
+    if (id) choose(id);
+  };
+}
+
+async function saveDebtAssignment(panel, receipt, customer) {
+  await customerTask(panel, async () => {
+    const result = await assignDebt(receipt.id, receipt.ledger?.length ?? 0, customer);
     if (!result.receipt) {
-      const error = $(".form-error", panel);
-      error.textContent = result.error === "pending" ? pendingTransferHelp : result.error === "identity" ?
-        "أضف اسماً أو رقم هاتف لهذا الزبون من صفحة الديون أولاً." : "تغيّرت الفاتورة أو أُضيفت إلى دين. افتحها من جديد.";
-      error.hidden = false;
+      await customerError(panel, result, receipt.customerId ? showDebtProfile : id => selectCustomer(panel, { receipt }, id));
       await refreshReceipts();
       return;
     }
@@ -860,43 +895,47 @@ async function saveDebtAssignment(panel, receiptId, version, customer) {
   });
 }
 
-function showProfileForm({ receipt, profile } = {}) {
-  const version = receipt?.ledger?.length ?? 0;
+function showProfileForm({ sale, receipt, profile } = {}) {
   const title = profile ? "تعديل الزبون" : "زبون جديد";
   openReceiptDialog(`<header class="card-head"><h2 class="head-copy" id="receipt-title">${title}</h2>
     <button class="icon-button" data-close aria-label="إغلاق">${icon("x")}</button></header>
     <form id="debt-profile-form" class="ledger-form">
-      <p class="action-note">اكتب اسم الزبون أو رقم هاتفه حتى تعرف حسابه لاحقاً.</p>
-      <label class="field"><span>اسم الزبون</span><input name="name" maxlength="80" autocomplete="off" dir="auto" value="${escape(profile?.name ?? "")}"></label>
-      <label class="field"><span>رقم الهاتف</span><input type="tel" name="phone" maxlength="40" autocomplete="off" dir="ltr" value="${escape(profile?.phone ?? "")}"></label>
+      <label class="field"><span>اسم الزبون</span><input name="name" maxlength="80" autocomplete="off" dir="auto" value="${escape(profile?.name ?? "")}" required></label>
+      <label class="field"><span>رقم الهاتف</span><input type="tel" name="phone" maxlength="40" autocomplete="off" dir="ltr" value="${escape(profile?.phone ?? "")}" required></label>
       <p class="form-error" role="alert" hidden></p>
+      <div class="debt-picker-results customer-matches" hidden></div>
       <div class="entry-actions">
-        <button class="button primary" type="submit">${receipt ? "إضافة الدين" : "حفظ الزبون"}</button>
-        ${receipt ? `<button class="button quiet" type="button" id="debt-picker-return">رجوع</button>` : ""}
+        <button class="button primary" type="submit">${sale ? "حفظ ومتابعة للدفع" : receipt ? "إضافة الدين" : "حفظ الزبون"}</button>
+        ${sale || receipt ? `<button class="button quiet" type="button" id="customer-picker-return">رجوع</button>` : ""}
       </div>
     </form>`);
   const form = $("#debt-profile-form");
-  if (receipt) $("#debt-picker-return").onclick = () => showDebtPicker(receipt);
+  if (sale || receipt) $("#customer-picker-return").onclick = () => showCustomerPicker({ sale, receipt });
   form.onsubmit = event => {
     event.preventDefault();
-    const details = { name: form.elements.name.value.trim(), phone: form.elements.phone.value.trim() };
-    if (!details.name && !details.phone) {
-      const error = $(".form-error", form);
-      error.textContent = "أدخل اسم الزبون أو رقم هاتفه.";
-      error.hidden = false;
-      form.elements.name.focus();
+    const details = { id: profile?.id, name: form.elements.name.value.trim(), phone: form.elements.phone.value.trim() };
+    if (!completeCustomer(details)) {
+      customerError(form, { error: "identity" });
+      (details.name ? form.elements.phone : form.elements.name).focus();
+      return;
+    }
+    if (sale) {
+      saveCheckout(form, sale, details);
       return;
     }
     if (receipt) {
-      saveDebtAssignment(form, receipt.id, version, details);
+      saveDebtAssignment(form, receipt, details);
       return;
     }
-    debtTask(form, async () => {
-      const saved = profile ? await updateProfile(profile.id, details) : await createProfile(details);
-      if (!saved) throw new Error("Profile unavailable");
+    customerTask(form, async () => {
+      const result = await saveCustomer(details);
+      if (!result.profile) {
+        await customerError(form, result, showDebtProfile);
+        return;
+      }
       await refreshProfiles();
       channels?.postMessage("profiles");
-      if (dialog.contains(form)) showDebtProfile(saved.id);
+      if (dialog.contains(form)) showDebtProfile(result.profile.id);
       notify("حُفظ حساب الزبون");
     });
   };
@@ -906,7 +945,7 @@ function showDebtRepayment(id, full) {
   const account = debtAccounts().find(entry => entry.profile.id === id);
   if (!account?.balance) return;
   const { profile, balance, bills } = account;
-  const hasPending = bills.some(entry => entry.state.pending.length);
+  const hasPending = bills.some(entry => entry.state.credit && entry.state.pending.length);
   openReceiptDialog(`<header class="card-head">
     ${profileAvatar(profile)}
     <div class="head-copy"><h2 id="receipt-title">${full ? "تسديد الكل" : "دفعة جزئية"}</h2><p>${profileTitle(profile)}</p></div>
@@ -932,7 +971,7 @@ function showDebtRepayment(id, full) {
   form.onsubmit = event => {
     event.preventDefault();
     const amount = full ? balance : parsePrice(form.elements.amount.value);
-    debtTask(form, async () => {
+    customerTask(form, async () => {
       const result = await repayDebt(id, { amount, balance, method: form.elements.method.value, reference: form.elements.reference.value });
       if (!result.receipts) {
         const error = $(".form-error", form);
@@ -1123,28 +1162,36 @@ async function showShift(day = businessDay(Date.now())) {
   }
 }
 
-async function checkout() {
+function checkout() {
   if (!register || !cart.size || saving || manualItemDialog.open) return;
+  const total = [...cart.values()].reduce((sum, item) => sum + item.price * item.quantity, 0);
+  showCustomerPicker({ sale: { id: register.active.id, version: register.version, total } });
+}
+
+async function saveCheckout(panel, sale, customer) {
+  if (saving) return;
   saving = true;
   saleScanner.updatePause();
   renderCart();
   try {
-    const response = await finishRegister(register.active.id);
-    applyRegister(response.register);
-    const receipt = response.result;
-    if (!receipt) {
-      await refreshReceipts();
-      return;
-    }
-    saleScanner.clearEntry();
-    receipts.unshift(receipt);
-    renderReceipts();
-    selectRecentTab(recentTabs[0]);
-    channels?.postMessage("register");
-    channels?.postMessage("receipts");
-    showPayment(receipt);
-  } catch {
-    notify("تعذّر حفظ الفاتورة. أعد المحاولة.", true);
+    await customerTask(panel, async () => {
+      const { register: next, result } = await finishRegister(sale.id, sale.version, customer);
+      applyRegister(next);
+      if (!result.receipt) {
+        await customerError(panel, result, id => selectCustomer(panel, { sale }, id));
+        return;
+      }
+      const { receipt, profile, changed } = result;
+      if (changed || !profiles.has(profile.id)) await refreshProfiles();
+      if (changed) channels?.postMessage("profiles");
+      saleScanner.clearEntry();
+      receipts = [receipt, ...receipts.filter(saved => saved.id !== receipt.id)];
+      renderReceipts();
+      selectRecentTab(recentTabs[0]);
+      channels?.postMessage("register");
+      channels?.postMessage("receipts");
+      if (dialog.contains(panel)) showPayment(receipt);
+    });
   } finally {
     saving = false;
     saleScanner.updatePause();
@@ -1166,29 +1213,21 @@ class ScannerPanel {
     this.message = $(".scanner-message", this.root);
     this.retry = $(".camera-retry", this.root);
     this.torch = $(".torch", this.root);
-    this.cameraPicker = $(".camera-picker", this.root);
-    this.cameraSelect = $("select", this.cameraPicker);
+    this.cameraSwitch = $(".camera-switch", this.root);
     this.focusButton = $(".focus-lock", this.root);
     this.focusControl = $(".focus-distance", this.root);
     this.focusSlider = $("input", this.focusControl);
     this.focusValue = $(".focus-value", this.focusControl);
     this.focusLabel = $(".focus-label", this.focusControl);
     this.focusStatus = $(".focus-status", this.root);
-    this.photoButton = $(".scan-photo", this.root);
-    this.photoInput = $(".scan-photo-file", this.root);
     this.readButton = $(".read-barcode", this.root);
-    this.barcodeButton = $(".enter-barcode", this.root);
-    this.barcodeEntry = $(".barcode-entry", this.root);
     this.focus = null;
     this.camera = new CameraScanner($("video", this.root), $(".aim", this.root), {
       state: (state, torch) => this.setCamera(state, torch),
       cameras: (cameras, active) => {
-        this.cameraSelect.replaceChildren(...cameras.map(({ label, deviceId }, index) =>
-          new Option(westernDigits(label || "كاميرا " + (index + 1)), deviceId)
-        ));
-        if (cameras.some(camera => camera.deviceId === active)) this.cameraSelect.value = active;
-        else this.cameraSelect.selectedIndex = -1;
-        this.cameraPicker.hidden = cameras.length < 2;
+        this.cameras = cameras;
+        this.cameraIndex = cameras.findIndex(camera => camera.deviceId === active);
+        this.cameraSwitch.hidden = cameras.length < 2;
       },
       focus: focus => this.setFocusControls(focus),
       knownCode: async barcode => Boolean(await getProduct(productKey(barcode))),
@@ -1212,37 +1251,19 @@ class ScannerPanel {
     $(".dismiss-scanner", this.root).onclick = () => hideRegistration();
     this.retry.onclick = () => this.start(true);
     this.readButton.onclick = () => this.requestCameraRead();
-    this.cameraSelect.onchange = () => this.camera.switchCamera(this.cameraSelect.value);
+    this.cameraSwitch.onclick = () => {
+      const next = this.cameras[(this.cameraIndex + 1) % this.cameras.length];
+      this.camera.switchCamera(next.deviceId);
+    };
     this.focusButton.onclick = () => {
       if (this.focus) this.applyFocus(!this.focus.locked);
     };
-    this.focusSlider.oninput = () => this.showFocusDistance(this.focusSlider.valueAsNumber);
-    this.focusSlider.onchange = () => this.applyFocus(true, this.focusSlider.valueAsNumber);
-    this.photoButton.onclick = () => {
-      this.clearCameraRead();
-      this.updatePause();
-      primeSound();
-      this.photoInput.click();
+    this.focusSlider.oninput = () => {
+      const value = this.focusSlider.valueAsNumber;
+      this.showFocusDistance(value);
+      this.queueFocus(value);
     };
-    this.photoInput.onchange = () => {
-      const file = this.photoInput.files[0];
-      this.photoInput.value = "";
-      if (file) this.scanPhoto(file);
-    };
-    this.barcodeButton.onclick = () => this.setBarcodeEntry(this.barcodeEntry.hidden);
-    $(".cancel-barcode", this.barcodeEntry).onclick = () => {
-      this.setBarcodeEntry(false);
-      this.barcodeButton.focus();
-    };
-    this.barcodeEntry.onsubmit = async event => {
-      event.preventDefault();
-      const input = this.barcodeEntry.elements.barcode;
-      const value = westernDigits(input.value.trim());
-      input.setCustomValidity(value ? "" : "أدخل رقم الباركود.");
-      if (!input.reportValidity()) return;
-      await this.acceptCode(value, "manual");
-    };
-    this.barcodeEntry.elements.barcode.oninput = event => event.target.setCustomValidity("");
+    this.focusSlider.onchange = () => this.queueFocus(this.focusSlider.valueAsNumber, 0);
     this.torch.onclick = async () => {
       const session = this.camera.session;
       const active = await this.camera.toggleTorch();
@@ -1271,10 +1292,13 @@ class ScannerPanel {
     this.status = state;
     this.root.classList.toggle("live", state === "live");
     this.root.classList.toggle("starting", state === "starting");
-    this.cameraSelect.disabled = state !== "live";
     if (state === "off") {
-      this.cameraPicker.hidden = true;
-      this.focusButton.disabled = this.focusSlider.disabled = false;
+      this.cameraSwitch.hidden = true;
+      clearTimeout(this.focusTimer);
+      this.focusTimer = undefined;
+      this.focusWanted = undefined;
+      this.applyingFocus = false;
+      this.focusButton.disabled = false;
       this.setFocusControls(null);
     }
     this.torch.hidden = !torch;
@@ -1288,21 +1312,25 @@ class ScannerPanel {
   setFocusControls(focus) {
     this.focus = focus;
     const locked = Boolean(focus?.locked);
-    this.focusButton.hidden = !focus;
-    this.focusButton.textContent = focus?.mode === "single-shot" ? "تركيز لمرة واحدة" : "تثبيت التركيز";
+    const manual = focus?.mode === "manual";
+    const live = this.status === "live";
+    this.focusButton.hidden = !live || !focus || (manual && !focus.auto);
+    this.focusButton.textContent = locked ? "تركيز تلقائي" : manual ? "تثبيت التركيز" : "تركيز لمرة واحدة";
     this.focusButton.setAttribute("aria-pressed", String(locked));
-    this.focusStatus.hidden = this.status !== "live" || Boolean(focus);
-    this.focusControl.hidden = !locked || focus.mode !== "manual";
+    this.focusStatus.hidden = !live;
+    this.focusStatus.textContent = manual ? locked ? "التركيز مثبّت" : "حرّك الشريط لتثبيت المسافة" :
+      focus ? "هذه الكاميرا تدعم التركيز لمرة واحدة." : "تعديل مسافة التركيز غير متاح لهذه الكاميرا.";
+    this.focusControl.hidden = !live || !manual;
     if (!this.focusControl.hidden) {
       const raw = focus.unit === "position";
-      this.focusLabel.textContent = raw ? "موضع العدسة" : "المسافة";
-      this.focusSlider.setAttribute("aria-label", raw ? "موضع العدسة" : "مسافة التركيز");
+      this.focusLabel.textContent = raw ? "موضع العدسة" : "مسافة التركيز";
       this.focusSlider.min = focus.min;
       this.focusSlider.max = focus.max;
       this.focusSlider.step = focus.step;
-      this.focusSlider.value = focus.distance;
-      if (focus.min === focus.max) this.focusSlider.disabled = true;
-      this.showFocusDistance(focus.distance);
+      if (this.focusWanted === undefined && !this.applyingFocus) {
+        this.focusSlider.value = focus.distance ?? focus.position;
+        this.showFocusDistance(this.focusSlider.valueAsNumber);
+      }
     }
     this.updatePause();
   }
@@ -1316,36 +1344,37 @@ class ScannerPanel {
     this.focusSlider.setAttribute("aria-valuetext", distance);
   }
 
-  async applyFocus(locked, distance) {
-    const session = this.camera.session;
-    this.focusButton.disabled = this.focusSlider.disabled = true;
-    await this.camera.setFocusLocked(locked, distance);
-    if (session === this.camera.session) {
-      this.focusButton.disabled = false;
-      this.focusSlider.disabled = Boolean(this.focus && this.focus.min === this.focus.max);
+  queueFocus(value, delay = 70) {
+    if (!Number.isFinite(value)) return;
+    this.focusWanted = value;
+    this.focusButton.disabled = true;
+    this.updatePause();
+    if (this.applyingFocus) return;
+    if (this.focusTimer !== undefined) {
+      if (delay) return;
+      clearTimeout(this.focusTimer);
     }
+    this.focusTimer = setTimeout(() => {
+      this.focusTimer = undefined;
+      const distance = this.focusWanted;
+      this.focusWanted = undefined;
+      this.applyFocus(true, distance);
+    }, delay);
   }
 
-  async scanPhoto(file) {
-    if (this.readingPhoto || !this.entry.hidden) return;
-    const version = this.version;
-    this.readingPhoto = this.photoButton.disabled = true;
+  async applyFocus(locked, distance) {
+    const session = this.camera.session;
+    this.applyingFocus = this.focusButton.disabled = true;
     this.updatePause();
-    this.say("جارٍ قراءة الصورة…");
+    this.say("");
     try {
-      const result = await this.camera.readPhoto(file);
-      if (version !== this.version) return;
-      if (!result) {
-        this.say("لم نتمكّن من قراءة الباركود من الصورة.", true);
-        return;
-      }
-      const { value, alternate } = typeof result === "string" ? { value: result } : result;
-      await this.acceptCode(value, "photo", alternate);
-    } catch {
-      if (version === this.version) this.say("تعذّر فتح الصورة.", true);
+      if (!locked || distance !== this.focus?.distance) await this.camera.setFocusLocked(locked, distance);
     } finally {
-      this.readingPhoto = this.photoButton.disabled = false;
-      this.updatePause();
+      if (session === this.camera.session) {
+        this.applyingFocus = this.focusButton.disabled = false;
+        if (this.focusWanted !== undefined) this.queueFocus(this.focusWanted, 0);
+        else this.setFocusControls(this.focus);
+      }
     }
   }
 
@@ -1363,7 +1392,7 @@ class ScannerPanel {
   }
 
   updatePause() {
-    const paused = Boolean(this.readingPhoto) || !this.entry.hidden || !this.barcodeEntry.hidden || (this.mode === "sale" && (dialog.open || productDialog.open || manualItemDialog.open || saving));
+    const paused = this.applyingFocus || this.focusWanted !== undefined || !this.entry.hidden || (this.mode === "sale" && (dialog.open || productDialog.open || manualItemDialog.open || saving));
     if (paused || this.status !== "live") this.clearCameraRead();
     const reading = Boolean(this.cameraReadTimer);
     this.camera.paused = !reading;
@@ -1390,7 +1419,8 @@ class ScannerPanel {
     this.cameraReadTimer = setTimeout(() => {
       this.clearCameraRead();
       this.updatePause();
-      this.say("لم نقرأ الباركود. قرّبه من الإطار وحاول مرة أخرى أو اكتب رقمه.", true);
+      this.say(this.mode === "sale" ? "لم نقرأ الباركود. قرّبه من الإطار أو ابحث عن المنتج باسمه." :
+        "لم نقرأ الباركود. قرّبه من الإطار وحاول مرة أخرى.", true);
     }, 5000);
     this.updatePause();
   }
@@ -1401,30 +1431,18 @@ class ScannerPanel {
     this.clearCameraRead();
     this.updatePause();
     try {
-      await this.acceptCode(barcode, "camera", alternate);
+      await this.acceptCode(barcode, alternate);
     } finally {
       this.acceptingCameraCode = false;
       this.updatePause();
     }
   }
 
-  setBarcodeEntry(open) {
-    this.barcodeEntry.hidden = !open;
-    this.barcodeButton.setAttribute("aria-expanded", String(open));
-    const input = this.barcodeEntry.elements.barcode;
-    if (open) input.focus();
-    else {
-      this.barcodeEntry.reset();
-      input.setCustomValidity("");
-    }
-    this.updatePause();
-  }
-
   showEntry(section) {
     for (const panel of [this.form, this.unknown]) panel.hidden = panel !== section;
     this.entry.hidden = false;
     this.root.classList.toggle("entry-active", section === this.form);
-    this.setBarcodeEntry(false);
+    this.updatePause();
   }
 
   clearEntry() {
@@ -1434,7 +1452,7 @@ class ScannerPanel {
     this.root.classList.remove("uncoded", "entry-active");
     if (this.mode === "products") $(".scanner-title", this.root).textContent = "مسح منتج";
     this.form.reset();
-    this.setBarcodeEntry(false);
+    this.updatePause();
   }
 
   close() {
@@ -1443,7 +1461,7 @@ class ScannerPanel {
     this.say("");
   }
 
-  async acceptCode(barcode, source, alternate) {
+  async acceptCode(barcode, alternate) {
     if (this.booking || (this.mode === "sale" && (saving || dialog.open))) return;
     const version = ++this.version;
     const cameraSession = this.camera.session;
@@ -1456,10 +1474,10 @@ class ScannerPanel {
       this.say("تعذّر الوصول إلى المنتجات المحفوظة.", true);
       return;
     }
-    if (version !== this.version || (source === "camera" && cameraSession !== this.camera.session)) return;
+    if (version !== this.version || cameraSession !== this.camera.session) return;
     if (this.mode === "sale" && (saving || dialog.open || productDialog.open || manualItemDialog.open)) return;
     this.say("");
-    if (source !== "manual") scanFeedback();
+    scanFeedback();
     if (this.mode === "products") {
       if (product) {
         this.clearEntry();
@@ -1738,6 +1756,10 @@ document.addEventListener("click", event => {
   if (!action) return;
   if (action.dataset.view) {
     if (dialog.contains(action)) dialog.close();
+    if (action.dataset.view === "debts") {
+      selectedProfile = undefined;
+      renderDebts();
+    }
     if (action.dataset.receiptFilter) {
       paymentFilter.value = action.dataset.receiptFilter;
       receiptSearch.value = "";
@@ -1778,7 +1800,7 @@ document.addEventListener("click", event => {
     const id = Number(action.closest(".payment-options").dataset.paymentReceipt);
     const receipt = receipts.find(item => item.id === id);
     if (receipt) {
-      if (action.dataset.paymentMethod === "debt") showDebtPicker(receipt);
+      if (action.dataset.paymentMethod === "debt") showCustomerPicker({ receipt });
       else showLedgerForm(receipt, "payment", action.dataset.paymentMethod);
     }
   }
@@ -1791,14 +1813,6 @@ document.addEventListener("click", event => {
     selectedProfile = undefined;
     renderDebts();
     $("#debt-search").focus();
-  }
-  if (action.dataset.debtNew) {
-    const receipt = receipts.find(item => item.id === Number(action.dataset.debtNew));
-    if (receipt) showProfileForm({ receipt });
-  }
-  if (action.dataset.assignDebt) {
-    const panel = action.closest("#debt-picker");
-    saveDebtAssignment(panel, Number(panel.dataset.bill), Number(panel.dataset.version), { id: action.dataset.assignDebt });
   }
   if (action.dataset.editDebtProfile) {
     const profile = profiles.get(action.dataset.editDebtProfile);

@@ -1,4 +1,4 @@
-import { balanceDue, profileName, receiptAction, receiptState, tenderMethods } from "./ledger.js";
+import { profileName, receiptAction, receiptState, tenderMethods } from "./ledger.js";
 
 const opening = new Promise((resolve, reject) => {
   const request = indexedDB.open("dukkan-pos", 5);
@@ -127,6 +127,51 @@ function profileDetails(details) {
   };
 }
 
+export function customerPhoneKey(value) {
+  const phone = westernDigits(value.trim());
+  if (!/^\+?[\d\s().-]+$/.test(phone)) return "";
+  const digits = phone.replace(/\D/g, "").replace(/^00(?=\d)/, "");
+  return digits.replace(/^(?:9700?|0)(?=[2-9]\d{7,8}$)/, "");
+}
+
+export function completeCustomer(profile) {
+  return Boolean(profile?.name?.trim() && customerPhoneKey(profile.phone ?? ""));
+}
+
+function resolveCustomer(store, details, done) {
+  if (details.id && details.name === undefined) {
+    const request = store.get(details.id);
+    request.onsuccess = () => {
+      const profile = request.result;
+      done(completeCustomer(profile) ? { profile } : { error: profile ? "identity" : "missing" });
+    };
+    return;
+  }
+
+  const fields = profileDetails(details);
+  if (!completeCustomer(fields)) {
+    done({ error: "identity" });
+    return;
+  }
+  const request = store.getAll();
+  request.onsuccess = () => {
+    const existing = details.id && request.result.find(profile => profile.id === details.id);
+    if (details.id && !existing) {
+      done({ error: "missing" });
+      return;
+    }
+    const phone = customerPhoneKey(fields.phone);
+    if (!existing || customerPhoneKey(existing.phone) !== phone) {
+      const matches = request.result.filter(profile => customerPhoneKey(profile.phone) === phone);
+      if (matches.length) {
+        done({ error: "phone", matches: matches.map(profile => profile.id) });
+        return;
+      }
+    }
+    done({ profile: { ...(existing || { id: newId(), created: Date.now() }), ...fields }, changed: true });
+  };
+}
+
 function legacyProfile(receipt) {
   if (receipt.customerId) return;
   const name = receiptState(receipt).credit;
@@ -137,25 +182,16 @@ function legacyProfile(receipt) {
 
 export const readProfiles = () => query("profiles", "readonly", store => store.getAll());
 
-export function createProfile(details) {
-  const profile = { id: newId(), ...profileDetails(details), created: Date.now() };
-  if (!profile.name && !profile.phone) return Promise.resolve(undefined);
-  return query("profiles", "readwrite", store => store.add(profile)).then(() => profile);
-}
-
-export function updateProfile(id, details) {
-  const fields = profileDetails(details);
-  if (!fields.name && !fields.phone) return Promise.resolve(undefined);
-  return query("profiles", "readwrite", store => {
-    const request = store.get(id);
-    request.onsuccess = () => {
-      if (request.result) store.put({ ...request.result, ...fields });
-    };
-    return request;
+export function saveCustomer(details) {
+  return customerTransaction((profiles, receipts, done) => {
+    resolveCustomer(profiles, details, result => {
+      if (result.changed) profiles.put(result.profile);
+      done(result);
+    });
   });
 }
 
-async function debtTransaction(work) {
+async function customerTransaction(work) {
   const database = await opening;
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(["profiles", "receipts"], "readwrite");
@@ -167,17 +203,17 @@ async function debtTransaction(work) {
 }
 
 export function assignDebt(receiptId, version, customer) {
-  return debtTransaction((profiles, receipts, done) => {
+  return customerTransaction((profiles, receipts, done) => {
     const request = receipts.get(receiptId);
     request.onsuccess = () => {
       const receipt = request.result;
-      if (!receipt || receipt.customerId || version !== (receipt.ledger?.length ?? 0)) {
+      if (!receipt || (receipt.customerId && receipt.customerId !== customer.id) || version !== (receipt.ledger?.length ?? 0)) {
         done({ error: "changed" });
         return;
       }
-      const link = profile => {
-        if (!profile || (!profile.name && !profile.phone)) {
-          done({ error: profile ? "identity" : "missing" });
+      resolveCustomer(profiles, customer, ({ profile, changed, ...failure }) => {
+        if (!profile) {
+          done(failure);
           return;
         }
         const result = receiptAction(receipt, { kind: "credit", label: profileName(profile), customerId: profile.id }, newId(), Date.now());
@@ -185,14 +221,10 @@ export function assignDebt(receiptId, version, customer) {
           done(result);
           return;
         }
-        if (!customer.id) profiles.add(profile);
+        if (changed) profiles.put(profile);
         receipts.put(result.receipt);
         done({ receipt: result.receipt, profile });
-      };
-      if (customer.id) {
-        const profile = profiles.get(customer.id);
-        profile.onsuccess = () => link(profile.result);
-      } else link({ id: newId(), ...profileDetails(customer), created: Date.now() });
+      });
     };
   });
 }
@@ -201,11 +233,13 @@ export function repayDebt(customerId, { amount, balance, method, reference }) {
   if (!Number.isSafeInteger(amount) || amount <= 0 || !tenderMethods.has(method)) {
     return Promise.resolve({ error: "amount" });
   }
-  return debtTransaction((profiles, receipts, done) => {
+  return customerTransaction((profiles, receipts, done) => {
     const owned = receipts.index("customer").getAll(customerId);
     owned.onsuccess = () => {
-      const open = owned.result.map(receipt => ({ receipt, due: balanceDue(receipt) }))
-        .filter(entry => entry.due > 0)
+      const open = owned.result.flatMap(receipt => {
+        const { credit, balance } = receiptState(receipt);
+        return credit && balance > 0 ? [{ receipt, due: balance }] : [];
+      })
         .sort((a, b) => a.receipt.created - b.receipt.created || a.receipt.id - b.receipt.id);
       const due = open.reduce((sum, entry) => sum + entry.due, 0);
       if (due !== balance || amount > due) {
@@ -245,20 +279,24 @@ const newSale = () => ({
 
 export async function updateRegister(change, checkout = false) {
   const database = await opening;
-  const stores = checkout ? ["shop", "receipts"] : ["shop"];
+  const stores = checkout ? ["shop", "receipts", "profiles"] : ["shop"];
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(stores, "readwrite");
     const store = transaction.objectStore("shop");
     const request = store.get("register");
     let register;
     let result;
-    request.onsuccess = () => {
-      register = request.result ?? { key: "register", version: 0, active: newSale(), parked: [] };
-      result = change(register, transaction);
-      if (result || !request.result) {
+    function finish(value, changed = Boolean(value)) {
+      result = value;
+      if (changed || !request.result) {
         register.version++;
         store.put(register);
       }
+    }
+    request.onsuccess = () => {
+      register = request.result ?? { key: "register", version: 0, active: newSale(), parked: [] };
+      if (checkout) change(register, transaction, finish);
+      else finish(change(register));
     };
     transaction.oncomplete = () => resolve({ register, result });
     transaction.onabort = () => reject(transaction.error);
@@ -280,15 +318,29 @@ export function parkRegister(saleId, resumeId) {
   });
 }
 
-export function finishRegister(saleId) {
-  return updateRegister((register, transaction) => {
-    if (register.active.id !== saleId || !register.active.entries.length) return;
-    const items = register.active.entries.map(([, item]) => item);
-    const receipt = { saleId, items, created: Date.now(), total: items.reduce((sum, item) => sum + item.price * item.quantity, 0) };
-    const request = transaction.objectStore("receipts").add(receipt);
-    request.onsuccess = () => { receipt.id = request.result; };
-    register.active = newSale();
-    return receipt;
+export function finishRegister(saleId, version, customer) {
+  return updateRegister((register, transaction, finish) => {
+    if (register.active.id !== saleId || register.version !== version || !register.active.entries.length) {
+      finish({ error: "changed" }, false);
+      return;
+    }
+    const profiles = transaction.objectStore("profiles");
+    resolveCustomer(profiles, customer, ({ profile, changed, ...failure }) => {
+      if (!profile) {
+        finish(failure, false);
+        return;
+      }
+      const items = register.active.entries.map(([, item]) => item);
+      const total = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+      const receipt = { saleId, customerId: profile.id, items, created: Date.now(), total };
+      if (changed) profiles.put(profile);
+      const request = transaction.objectStore("receipts").add(receipt);
+      request.onsuccess = () => {
+        receipt.id = request.result;
+        register.active = newSale();
+        finish({ receipt, profile, changed });
+      };
+    });
   }, true);
 }
 

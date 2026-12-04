@@ -107,3 +107,14 @@ test("one-shot autofocus is available on cameras without a manual slider", async
   await camera.setFocusLocked(false);
   assert.equal(track.getSettings().focusMode, "continuous");
 });
+
+test("a manual-only lens can use the slider without inventing an autofocus mode", async () => {
+  const { camera, track, focus } = setup("manual-only", { ...capabilities, focusMode: ["manual"] });
+  assert.equal(focus().auto, undefined);
+  await camera.setFocusDistance(0.75);
+  assert.equal(focus().locked, true);
+  assert.equal(track.getSettings().focusMode, "manual");
+  assert.ok(Math.abs(track.getSettings().focusDistance - 0.75) < 0.001);
+  await camera.setFocusLocked(false);
+  assert.equal(track.getSettings().focusMode, "manual");
+});

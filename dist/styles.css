@@ -183,13 +183,12 @@ h1 { font-size: 1.875rem; line-height: 1.15; font-weight: 700; }
 }
 .torch { position: absolute; bottom: 8px; inset-inline-end: 8px; color: white; background: #171a18df; }
 .torch:hover, .torch[aria-pressed="true"] { color: #171a18; background: var(--highlight); }
+.camera-switch { position: absolute; inset-block-start: 6px; inset-inline-end: 6px; width: 40px; min-height: 40px; color: white; background: #171a18df; }
+.camera-switch:hover { color: #171a18; background: var(--highlight); }
 .camera-options { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.camera-options:has(> :not([hidden])) { margin-block-start: 8px; }
 .read-barcode { width: 100%; margin-block-start: 8px; }
-.barcode-entry { margin-block-start: 12px; }
-.camera-picker, .focus-distance { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--muted); font-size: .8125rem; }
-.camera-picker { min-width: 0; }
-.camera-picker select { min-width: 0; max-width: 80%; min-height: 36px; }
-.focus-lock, .scan-photo, .enter-barcode { margin-top: 8px; }
+.focus-distance { display: flex; flex: 1 1 190px; align-items: center; gap: 8px; color: var(--muted); font-size: .8125rem; }
 .focus-status { margin-top: 4px; color: var(--muted); font-size: .8125rem; }
 .focus-lock[aria-pressed="true"] { background: var(--highlight); border-color: var(--muted); }
 .focus-distance input { flex: 1; min-width: 0; min-height: 32px; margin: 0; accent-color: var(--muted); }
@@ -317,6 +316,8 @@ dialog .card-head { border-block-end: 1px solid var(--line); }
 .receipt-payment { display: flex; justify-content: flex-end; margin-top: 8px; }
 .receipt-quick-actions { justify-content: flex-start; margin-bottom: 8px; }
 .receipt-quick-actions .payment-cell { justify-items: start; }
+.receipt-profile { margin-block-end: 8px; }
+.receipt-customer { max-inline-size: 16ch; margin-block-start: 4px; overflow-wrap: anywhere; }
 .receipt-tools { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .receipt-extras { margin-top: 8px; padding-top: 4px; border-block-start: 1px solid var(--line); }
 .receipt-extras > summary, .disclosure > summary { min-height: 40px; padding-block: 8px; font-weight: 600; cursor: pointer; }

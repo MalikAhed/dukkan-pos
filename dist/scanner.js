@@ -20,7 +20,7 @@ function cameraFocus(capabilities, settings) {
   const { min, max, step } = capabilities.focusDistance ?? {};
   const singleShot = modes.includes("continuous") && modes.includes("single-shot")
     ? { auto: "continuous", mode: "single-shot" } : null;
-  if (!auto || !modes.includes("manual") || !Number.isFinite(min) || min < 0 || !(max > min)) return singleShot;
+  if (!modes.includes("manual") || !Number.isFinite(min) || min < 0 || !(max > min)) return singleShot;
 
   // Some webcam drivers expose a raw lens position through focusDistance.
   if (Number.isInteger(min) && Number.isInteger(max) && (step >= 1 || (!(step > 0) && max >= 10))) {
@@ -30,16 +30,32 @@ function cameraFocus(capabilities, settings) {
       preset: Number.isFinite(current) && current > min && current <= max ? current : min + (max - min) * 0.75 };
   }
   const increment = Number.isFinite(step) && step > 0 ? step : 0.01;
-  const near = min + Math.max(0, Math.ceil((0.03 - min) / increment - 1e-8)) * increment;
-  const limit = Math.min(max, Math.max(0.6, near + increment));
-  if (limit < near) return singleShot;
+  const near = min || increment;
+  const limit = Number.isFinite(max) ? max : Math.max(2, near + increment);
   const far = near + Math.floor((limit - near) / increment + 1e-8) * increment;
+  if (!(far > near)) return singleShot;
   return { auto, mode: "manual", unit: "meters", min: near, max: Math.min(far, max), step: increment, preset: 0.15 };
 }
 
 function snapFocusDistance(range, distance) {
   const requested = Math.min(range.max, Math.max(range.min, distance));
   return Math.min(range.max, range.min + Math.round((requested - range.min) / range.step) * range.step);
+}
+
+function cameraFocusPreference(id, value) {
+  if (!id) return;
+  const key = "dukkan-camera-focus:" + id;
+  if (value) focusPreferences.set(id, value);
+  try {
+    const storage = globalThis.window?.localStorage;
+    if (storage) {
+      if (value) storage.setItem(key, JSON.stringify(value));
+      else return JSON.parse(storage.getItem(key)) ?? focusPreferences.get(id);
+    }
+  } catch {
+    // Camera controls still work when storage is blocked.
+  }
+  return focusPreferences.get(id);
 }
 
 function failDigitReader() {
@@ -188,7 +204,7 @@ export class CameraScanner {
       }
       this.stream = stream;
       this.track = stream.getVideoTracks()[0];
-      this.cameraId = this.track.getSettings?.().deviceId ?? deviceId;
+      this.cameraId = this.track.getSettings?.().deviceId || deviceId;
       media.addEventListener?.("devicechange", this.devicesChanged);
       this.track.addEventListener("ended", () => {
         if (session !== this.session) return;
@@ -198,7 +214,8 @@ export class CameraScanner {
       this.video.srcObject = stream;
       await this.video.play();
       if (session !== this.session) return;
-      this.initializeCameraControls(this.track);
+      await this.initializeCameraControls(this.track);
+      if (session !== this.session) return;
       this.handlers.state("live", this.controls.torchSupported);
       this.reportFocus();
       this.frame = 0;
@@ -242,18 +259,20 @@ export class CameraScanner {
     const focus = cameraFocus(capabilities, track.getSettings?.());
     const torchSupported = capabilities.torch === true || capabilities.torch?.includes?.(true) === true;
     const options = {};
-    if (focus || capabilities.focusMode?.includes("continuous")) options.focusMode = focus?.auto ?? "continuous";
+    if (focus?.auto) options.focusMode = focus.auto;
+    else if (capabilities.focusMode?.includes("continuous")) options.focusMode = "continuous";
     if (capabilities.exposureMode?.includes("continuous")) options.exposureMode = "continuous";
-    const saved = focusPreferences.get(this.cameraId);
+    const saved = cameraFocusPreference(this.cameraId);
     const controls = this.controls = {
       track, focus, torchSupported, options, locked: false, distance: null,
-      position: focus?.mode === "manual" ? snapFocusDistance(focus, saved?.position ?? focus.preset) : null,
+      position: focus?.mode === "manual" ? snapFocusDistance(focus, Number.isFinite(saved?.position) ? saved.position : focus.preset) : null,
       pending: Promise.resolve(),
     };
     if (Object.keys(options).length) {
       controls.pending = track.applyConstraints({ advanced: [options] }).catch(() => {});
     }
-    if (focus && saved?.locked) this.setFocusLocked(true);
+    if (focus && saved?.locked) return this.setFocusLocked(true);
+    return controls.pending;
   }
 
   stop({ forgetBarcode = false } = {}) {
@@ -314,7 +333,7 @@ export class CameraScanner {
       controls.distance = distance;
       if (rememberFocus) {
         if (distance !== null) controls.position = distance;
-        focusPreferences.set(this.cameraId, { locked, position: controls.position });
+        cameraFocusPreference(this.cameraId, { locked, position: controls.position });
       }
       return true;
     });
@@ -324,12 +343,17 @@ export class CameraScanner {
 
   async applyCameraOptions({ track, focus }, options, verifyFocus) {
     const { focusMode, focusDistance, ...other } = options;
-    const verify = () => {
-      const settings = track.getSettings?.();
-      if (settings?.focusMode !== focusMode) return false;
-      if (focusDistance === undefined) return true;
-      return Number.isFinite(settings.focusDistance)
-        && Math.abs(settings.focusDistance - focusDistance) <= Math.max(0.002, focus.step / 2);
+    const verify = async () => {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const settings = track.getSettings?.();
+        if (settings?.focusMode === focusMode && (focusDistance === undefined ||
+          (Number.isFinite(settings.focusDistance) && Math.abs(settings.focusDistance - focusDistance) <= Math.max(0.002, focus.step / 2)))) {
+          return true;
+        }
+        if (track.readyState === "ended") break;
+        if (attempt < 4) await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      return false;
     };
     if (verifyFocus) {
       const required = { focusMode: { exact: focusMode } };
@@ -337,13 +361,13 @@ export class CameraScanner {
       if (Object.keys(other).length) required.advanced = [other];
       try {
         await track.applyConstraints(required);
-        if (verify()) return;
+        if (await verify()) return;
       } catch {
         // Older implementations can accept the same image settings in an advanced set.
       }
     }
     await track.applyConstraints({ advanced: [options] });
-    if (verifyFocus && !verify()) throw new Error("Camera did not apply focus settings");
+    if (verifyFocus && !await verify()) throw new Error("Camera did not apply focus settings");
   }
 
   reportFocus() {
@@ -358,7 +382,7 @@ export class CameraScanner {
 
   async setFocusLocked(locked, value = this.controls?.position) {
     const controls = this.controls;
-    if (!controls?.focus) return;
+    if (!controls?.focus || (!locked && !controls.focus.auto)) return;
     const { focus } = controls;
     const distance = locked && focus.mode === "manual" ? snapFocusDistance(focus, value) : null;
     await this.changeCameraOptions(camera => {
@@ -467,43 +491,6 @@ export class CameraScanner {
     if (value && value.length <= 120) {
       return code.format === "UPCE" ? { value, alternate: shortUpcE(value) } : value;
     }
-  }
-
-  async readPhoto(file) {
-    this.initializeDecoder();
-    const url = URL.createObjectURL(file);
-    try {
-      const image = new Image();
-      image.src = url;
-      await image.decode();
-      const capture = this.createCapture();
-      const { canvas, context } = capture;
-      const scale = Math.min(1, 1440 / Math.max(image.naturalWidth, image.naturalHeight));
-      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      if (!readPrintedNumbers) return await this.decodeBarcodeCapture(capture, true);
-      const readings = [this.decodeBarcodeCapture(capture, true), this.readPhotoDigits(capture)];
-      return await Promise.any(readings.map(async reading => {
-        const result = await reading;
-        if (!result) throw new Error("No barcode");
-        return result;
-      })).catch(() => null);
-    } finally {
-      URL.revokeObjectURL(url);
-    }
-  }
-
-  async readPhotoDigits({ canvas, context }) {
-    while (digitJob) await digitJob.work;
-    if (!digitReader) return;
-    const { width, height } = canvas;
-    const pixels = context.getImageData(0, 0, width, height).data.buffer;
-    const result = await readPrintedDigits(pixels, width, height, true);
-    if (!result || result.confidence < 0.94) return;
-    const { barcode, checked } = this.printedBarcode(result);
-    if (checked || await this.handlers.knownCode?.(result.value)) return barcode;
-    if (result.marks && result.compact && result.confidence >= 0.98) return result.value;
   }
 
   printedBarcode({ value, outerDigits }) {

@@ -25,7 +25,7 @@
       <button data-view="sale" aria-current="page"><span data-icon="cart"></span>البيع</button>
       <button data-view="products"><span data-icon="box"></span>المنتجات</button>
       <button data-view="receipts"><span data-icon="receipt"></span>الفواتير</button>
-      <button data-view="debts"><span data-icon="debt"></span>الديون</button>
+      <button data-view="debts"><span data-icon="person"></span>الزبائن</button>
       <button class="nav-desktop" data-view="statistics"><span data-icon="statistics"></span>الإحصائيات</button>
       <button class="nav-desktop" data-view="accounts"><span data-icon="cash"></span>الحسابات</button>
       <button id="nav-more" class="nav-more" aria-haspopup="dialog"><span data-icon="more"></span>المزيد</button>
@@ -113,14 +113,14 @@
               </div>
             </div>
             <div class="table-toolbar">
-              <label class="search"><span data-icon="search"></span><input id="receipt-search" type="search" aria-label="البحث في الفواتير" placeholder="رقم الفاتورة أو مرجع الدفع"></label>
+              <label class="search"><span data-icon="search"></span><input id="receipt-search" type="search" aria-label="البحث في الفواتير" placeholder="رقم الفاتورة أو الزبون أو مرجع الدفع"></label>
             </div>
             <div id="receipt-list"></div>
           </section>
         </section>
         <section id="debts-view" hidden>
           <div id="debt-index">
-            <header class="page-heading"><h1>الديون</h1>
+            <header class="page-heading"><h1>الزبائن</h1>
               <button class="button soft" id="new-debt-customer"><span data-icon="plus"></span>زبون جديد</button>
             </header>
             <section class="card records">
@@ -161,28 +161,21 @@
             <span class="scan-line"></span>
           </div>
           <span class="camera-caption">وجّه الكاميرا إلى الباركود</span>
+          <button class="icon-button camera-switch" type="button" title="تبديل الكاميرا" aria-label="تبديل الكاميرا" hidden><span data-icon="camera-switch"></span></button>
           <button class="icon-button torch" title="تشغيل الفلاش" aria-label="تشغيل الفلاش" aria-pressed="false" hidden><span data-icon="bolt"></span></button>
         </div>
         <button class="button primary read-barcode" type="button" hidden>قراءة الباركود</button>
         <div class="camera-options">
-          <label class="camera-picker" hidden><span>الكاميرا</span><select></select></label>
+          <label class="focus-distance" hidden>
+            <span class="focus-label">مسافة التركيز</span>
+            <input type="range" dir="ltr">
+            <bdi class="focus-value"></bdi>
+          </label>
           <button class="button soft compact focus-lock" type="button" aria-pressed="false" hidden>تثبيت التركيز</button>
-          <button class="button soft compact scan-photo" type="button">مسح من صورة</button>
-          <button class="button soft compact enter-barcode" type="button" aria-expanded="false">كتابة الباركود</button>
-          <input class="scan-photo-file" type="file" accept="image/*" capture="environment" hidden>
         </div>
-        <p class="focus-status" hidden>يتحكم الجهاز بالتركيز لهذه الكاميرا.</p>
-        <label class="focus-distance" hidden>
-          <span class="focus-label">المسافة</span>
-          <input type="range" dir="ltr" aria-label="مسافة التركيز">
-          <bdi class="focus-value"></bdi>
-        </label>
+        <p class="focus-status" role="status" hidden></p>
         <button class="button soft camera-retry" type="button" hidden><span data-icon="camera"></span>إعادة محاولة الكاميرا</button>
         <p class="scanner-message" role="status" hidden></p>
-        <form class="barcode-entry" hidden>
-          <label class="field"><span>الرقم المكتوب تحت الباركود</span><input name="barcode" maxlength="120" dir="ltr" autocomplete="off" autocapitalize="off" required></label>
-          <div class="entry-actions"><button class="button primary" type="submit">متابعة</button><button class="button quiet cancel-barcode" type="button">إلغاء</button></div>
-        </form>
         <div class="entry" hidden>
           <form class="product-form" hidden>
             <div class="entry-heading"><h3 class="entry-title">تسجيل منتج</h3><bdi class="barcode-badge"></bdi></div>

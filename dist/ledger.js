@@ -144,7 +144,8 @@ export function receiptAction(receipt, action, id, at, { replay = false } = {}) 
       break;
     case "credit": {
       const label = String(action.label ?? "").trim().slice(0, 80);
-      if (!label || state.balance <= 0 || (action.customerId && receipt.customerId)) return { error: "invalid" };
+      if (!label || state.balance <= 0 || (!replay && state.credit) ||
+          (action.customerId && receipt.customerId && action.customerId !== receipt.customerId)) return { error: "invalid" };
       event = { kind, label };
       break;
     }
