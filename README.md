@@ -1,6 +1,8 @@
 # دكّان · Dukkan POS
 
-Dukkan helps small shops in Gaza use a phone camera as a barcode scanner instead of buying dedicated hardware. Shopkeepers can scan products to look up prices and record sales and customer debts offline, cutting down on handwritten notebook entries.
+Dukkan is built for small shops in Gaza that still track prices, sales, and customer debts in paper notebooks. A dedicated laser barcode scanner can be hard to get, and checkout software with an English-only interface can be hard to use.
+
+Dukkan turns a phone into an Arabic checkout system. Shopkeepers scan barcodes with the phone camera to look up prices and record sales and debts without an internet connection. Records stay on the device in IndexedDB.
 
 [Open the HTTPS demo on your phone or computer](https://malikahed.github.io/dukkan-pos/).
 
