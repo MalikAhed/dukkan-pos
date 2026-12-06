@@ -1,5 +1,7 @@
 # دكّان · Dukkan POS
 
+Dukkan helps small shops in Gaza use a phone camera as a barcode scanner instead of buying dedicated hardware. Shopkeepers can scan products to look up prices and record sales and customer debts offline, cutting down on handwritten notebook entries.
+
 [Open the HTTPS demo on your phone or computer](https://malikahed.github.io/dukkan-pos/).
 
 Run `npm start` and open http://localhost:4177. Node.js 20+ is required. The app includes the scanner and fonts locally.
