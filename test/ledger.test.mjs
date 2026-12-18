@@ -48,3 +48,17 @@ test("a linked bill becomes debt only after credit is recorded for its customer"
   assert.equal(receiptState(debt).credit, "أحمد");
   assert.equal(receiptAction(debt, credit, "second-debt", 2).error, "invalid");
 });
+
+test("direct transfers above the remaining balance require confirmation, but old entries still replay", () => {
+  const partial = receiptAction(sale, { kind: "payment", method: "cash", amount: 300 }, "cash", 1).receipt;
+  const transfer = { kind: "payment", method: "palpay", amount: 800 };
+  assert.equal(receiptAction(partial, transfer, "p", 2).error, "excess");
+  const accepted = { ...transfer, acceptExcess: true };
+  assert.equal(receiptAction(partial, { ...accepted, status: "pending" }, "p", 2).error, "amount");
+  assert.equal(receiptAction(partial, { ...accepted, method: "cash" }, "p", 2).error, "amount");
+  const paid = receiptAction(partial, accepted, "p", 2).receipt;
+  assert.equal(receiptState(paid).balance, -100);
+  assert.deepEqual(receiptAction(partial, transfer, "p", 2, { replay: true }).receipt, paid);
+  const refunded = receiptAction(paid, { kind: "refund", method: "cash", amount: 100, reason: "الباقي" }, "r", 3).receipt;
+  assert.equal(receiptState(refunded).balance, 0);
+});

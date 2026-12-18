@@ -54,6 +54,9 @@ const paymentMethods = new Map([
 ]);
 
 let view = "sale";
+const pageSize = 50;
+let productLimit = pageSize;
+let receiptLimit = pageSize;
 let products = [];
 let receipts = [];
 let profiles = new Map();
@@ -121,9 +124,9 @@ function matches(product, query) {
 function refreshProducts() {
   return readProducts().then(records => {
     products = records.sort((a, b) => a.name.localeCompare(b.name, "ar"));
-    renderProducts();
-    renderSaleSearch();
-    renderOverview();
+    if (view === "products") renderProducts();
+    if (view === "sale") renderSaleSearch();
+    if (view === "statistics") renderOverview();
   }).catch(() => { notify("تعذّر فتح دليل المنتجات على هذا الجهاز.", true); });
 }
 
@@ -146,7 +149,19 @@ function showView(next) {
   if (next === view) return;
   if (manualItemDialog.open) manualItemDialog.close();
   if (productDialog.open) productDialog.close();
+  // Release potentially large tables when leaving a screen. Keep filters
+  // and selection in their controls so returning can use the newest data.
+  if (view === "products") $("#product-list").replaceChildren();
+  if (view === "receipts") $("#receipt-list").replaceChildren();
+  if (view === "debts") {
+    $("#debt-list").replaceChildren();
+    $("#debt-profile").replaceChildren();
+  }
   view = next;
+  productLimit = receiptLimit = pageSize;
+  if (view === "products") renderProducts();
+  if (view === "sale") renderSaleSearch();
+  renderReceipts();
   saleScanner.close();
   productScanner.close();
   for (const name of ["sale", "products", "receipts", "debts", "statistics", "accounts"]) $("#"+name+"-view").hidden = name !== next;
@@ -283,7 +298,9 @@ function renderProducts() {
   $("#product-count").textContent = `${numbers.format(products.length)} منتج`;
   $("#product-count").hidden = !products.length;
   const query = $("#product-filter").value;
-  const records = products.filter(product => matches(product, query));
+  const filtered = query ? products.filter(product => matches(product, query)) : products;
+  const records = filtered.slice(0, productLimit);
+  $("#more-products").parentElement.hidden = records.length >= filtered.length;
   $("#product-list").innerHTML = records.length ? `
     <div class="table-wrap"><table><thead><tr><th>المنتج</th><th>السعر</th><th>الإجراء</th></tr></thead>
     <tbody>${records.map(product => `<tr><td><strong dir="auto">${displayText(product.name)}</strong>${product.barcode ? `<br><bdi class="barcode-text">${displayText(product.barcode)}</bdi>` : ""}</td>
@@ -360,23 +377,25 @@ function renderReceiptList() {
   if (filter === "verification") label = "قيد التحقق";
   $("#payment-total-label").textContent = label;
   $("#payment-total").innerHTML = money(total);
-  $("#receipt-list").innerHTML = receiptsTable(matched.map(entry => entry.receipt), filter === "all" && !query ? "لا توجد فواتير" : "لا توجد فواتير مطابقة");
+  $("#more-receipts").parentElement.hidden = matched.length <= receiptLimit;
+  $("#receipt-list").innerHTML = receiptsTable(matched.slice(0, receiptLimit).map(entry => entry.receipt), filter === "all" && !query ? "لا توجد فواتير" : "لا توجد فواتير مطابقة");
 }
 
 function renderReceipts() {
+  if (view === "receipts") return renderReceiptList();
+  if (view === "debts") return renderDebts();
+  if (view === "statistics" || view === "accounts") return renderOverview();
+  if (view !== "sale") return;
   const waiting = [];
   const paid = [];
   for (const receipt of receipts) {
     const state = receiptState(receipt);
-    if (!state.voided && state.balance <= 0) paid.push(receipt);
-    if (state.balance > 0 && !state.credit) waiting.push(receipt);
+    if (paid.length < 4 && !state.voided && state.balance <= 0) paid.push(receipt);
+    if (waiting.length < 4 && state.balance > 0 && !state.credit) waiting.push(receipt);
     if (waiting.length >= 4 && paid.length >= 4) break;
   }
-  $("#waiting-receipts").innerHTML = receiptsTable(waiting.slice(0, 4), "لا توجد فواتير بانتظار الدفع");
-  $("#paid-receipts").innerHTML = receiptsTable(paid.slice(0, 4), "لا توجد فواتير مدفوعة");
-  renderReceiptList();
-  renderDebts();
-  renderOverview();
+  $("#waiting-receipts").innerHTML = receiptsTable(waiting, "لا توجد فواتير بانتظار الدفع");
+  $("#paid-receipts").innerHTML = receiptsTable(paid, "لا توجد فواتير مدفوعة");
 }
 
 function selectRecentTab(tab) {
@@ -594,7 +613,8 @@ function showLedgerForm(receipt, kind, choice = "") {
   const excess = kind === "verify" ? Math.min(payment?.amount ?? 0, Math.max(0, (payment?.amount ?? 0) - state.balance)) : 0;
   const fields = {
     payment: paymentField("amount", "المبلغ (₪)", (state.balance / 100).toFixed(2), true) +
-      (cash ? paymentField("tendered", "النقد المستلم (اختياري)") + '<output class="cash-change"></output><label class="weighed-toggle change-held" hidden><input name="holdChange" type="checkbox"> لم نسلّم الباقي للزبون</label>' : referenceField),
+      (cash ? paymentField("tendered", "النقد المستلم (اختياري)") + '<output class="cash-change"></output><label class="weighed-toggle change-held" hidden><input name="holdChange" type="checkbox"> لم نسلّم الباقي للزبون</label>' :
+        referenceField + '<label class="weighed-toggle action-note excess-transfer" hidden><input name="acceptExcess" type="checkbox"><span></span></label>'),
     verify: referenceField + (excess ? `<label class="weighed-toggle action-note"><input name="acceptExcess" type="checkbox" required><span>تأكيد الحوالة يعني استلام ${money(excess)} زيادة. تأكد أنها وصلت فعلاً.</span></label>` : ""),
     correct: providerField + reasonField,
     reverse: reasonField,
@@ -688,7 +708,7 @@ async function confirmPayment(form, status) {
     error.hidden = false;
   } finally {
     delete form.dataset.saving;
-    buttons.forEach(option => { option.disabled = false; });
+    buttons.forEach(option => { option.disabled = option.value === "pending" && Boolean(form.elements.acceptExcess?.required); });
   }
 }
 
@@ -800,8 +820,8 @@ function showDebtProfile(id) {
   if (!profiles.has(id)) return;
   selectedProfile = id;
   if (dialog.open) dialog.close();
-  showView("debts");
-  renderDebts();
+  if (view === "debts") renderDebts();
+  else showView("debts");
   window.scrollTo(0, 0);
 }
 
@@ -1029,8 +1049,10 @@ function showBackup(importing = false) {
       }
       form.reset();
       status.hidden = false;
-    } catch {
-      error.textContent = importing ? "تعذّرت الاستعادة. تحقق من كلمة المرور والملف أو من تعارض السجلات." : "تعذّر تنزيل النسخة.";
+    } catch (failure) {
+      error.textContent = failure?.message === "basket-conflict" ?
+        "تختلف سلة على هذا الجهاز عن فاتورة في النسخة. لم يتغيّر شيء. راجع السلات الحالية والمعلّقة أولاً." :
+        importing ? "تعذّرت الاستعادة. تحقق من كلمة المرور والملف أو من تعارض السجلات." : "تعذّر تنزيل النسخة.";
       error.hidden = false;
     } finally {
       buttons.forEach(button => { button.disabled = false; });
@@ -1620,8 +1642,14 @@ document.addEventListener("keydown", primeSound, { once: true });
 if ("requestIdleCallback" in window) requestIdleCallback(warmBarcodeReader, { timeout: 1600 });
 else setTimeout(warmBarcodeReader, 500);
 for (const [id, { name }] of paymentMethods) paymentFilter.add(new Option(name, id));
-paymentFilter.onchange = renderReceiptList;
-receiptSearch.oninput = renderReceiptList;
+paymentFilter.onchange = receiptSearch.oninput = () => {
+  receiptLimit = pageSize;
+  renderReceiptList();
+};
+$("#more-receipts").onclick = () => {
+  receiptLimit += pageSize;
+  renderReceiptList();
+};
 dialog.addEventListener("submit", event => {
   if (!event.target.matches("form[data-kind][data-bill]")) return;
   event.preventDefault();
@@ -1630,6 +1658,17 @@ dialog.addEventListener("submit", event => {
 dialog.addEventListener("input", event => {
   const form = event.target.closest("form[data-kind][data-bill]");
   if (form?.dataset.kind === "return") updateReturnForm(form, event.target);
+  if (form?.dataset.kind === "payment" && form.elements.acceptExcess) {
+    const amount = parsePrice(form.elements.amount.value);
+    const excess = (amount ?? 0) - Number(form.dataset.balance);
+    const warning = $(".excess-transfer", form);
+    const consent = form.elements.acceptExcess;
+    warning.hidden = excess <= 0;
+    consent.required = excess > 0;
+    if (event.target === form.elements.amount) consent.checked = false;
+    $("span", warning).innerHTML = excess > 0 ? `تأكدت من استلام ${money(excess)} زيادة عن المتبقي.` : "";
+    $("button[value=pending]", form).disabled = excess > 0;
+  }
   if (!form?.elements.tendered) return;
   const amount = parsePrice(form.elements.amount.value);
   const tendered = parsePrice(form.elements.tendered.value);
@@ -1648,7 +1687,14 @@ document.addEventListener("input", event => {
   input.value = value;
   input.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
 }, { capture: true });
-$("#product-filter").addEventListener("input", renderProducts);
+$("#product-filter").oninput = () => {
+  productLimit = pageSize;
+  renderProducts();
+};
+$("#more-products").onclick = () => {
+  productLimit += pageSize;
+  renderProducts();
+};
 const saleSearch = $("#sale-scanner .sale-filter");
 const saleResults = $("#sale-scanner .sale-results");
 saleSearch.addEventListener("input", renderSaleSearch);
@@ -1758,12 +1804,13 @@ document.addEventListener("click", event => {
     if (dialog.contains(action)) dialog.close();
     if (action.dataset.view === "debts") {
       selectedProfile = undefined;
-      renderDebts();
+      if (view === "debts") renderDebts();
     }
     if (action.dataset.receiptFilter) {
       paymentFilter.value = action.dataset.receiptFilter;
       receiptSearch.value = "";
-      renderReceiptList();
+      receiptLimit = pageSize;
+      if (view === "receipts") renderReceiptList();
     }
     showView(action.dataset.view);
   }
@@ -1854,7 +1901,6 @@ channels?.addEventListener("message", ({ data }) => {
   if (data === "register") refreshRegister();
 });
 renderCart();
-renderProducts();
 renderReceipts();
 refreshProducts();
 refreshReceipts();

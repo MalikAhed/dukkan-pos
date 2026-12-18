@@ -1,3 +1,4 @@
+import { mergeReceipt, mergeRegister } from "./restore.js";
 import { profileName, receiptAction, receiptState, tenderMethods } from "./ledger.js";
 
 const opening = new Promise((resolve, reject) => {
@@ -408,17 +409,8 @@ export async function restoreShop(backup) {
       const identity = receiptIdentity(incoming);
       const existing = knownReceipts.get(identity);
       if (existing) {
-        const from = incoming.ledger ?? [];
-        const to = existing.ledger ?? [];
-        const common = Math.min(from.length, to.length);
-        if ((incoming.customerId && existing.customerId && incoming.customerId !== existing.customerId) ||
-            JSON.stringify(from.slice(0, common)) !== JSON.stringify(to.slice(0, common)) ||
-            JSON.stringify(existing.payment ?? null) !== JSON.stringify(incoming.payment ?? null)) {
-          throw new Error("backup-conflict");
-        }
-        const combined = from.length > to.length ? { ...existing, ledger: from, paymentRefs: incoming.paymentRefs } : { ...existing };
-        combined.customerId = existing.customerId ?? incoming.customerId;
-        if (from.length > to.length || combined.customerId !== existing.customerId) receiptStore.put(combined);
+        const combined = mergeReceipt(existing, incoming);
+        if (combined !== existing) receiptStore.put(combined);
         continue;
       }
       const { id, ...receipt } = incoming;
@@ -429,22 +421,12 @@ export async function restoreShop(backup) {
     const shopStore = transaction.objectStore("shop");
     const knownShop = new Map(lists.shop.map(record => [record.key, record]));
     for (const record of backup.shop) {
-      const current = knownShop.get(record.key);
-      if (record.key !== "register") {
-        if (!current) shopStore.add(record);
-        continue;
-      }
-      const pastSales = new Set([...lists.receipts, ...backup.receipts].map(receipt => receipt.saleId));
-      const register = current ?? { key: "register", version: 0, active: newSale(), parked: [] };
-      const resumed = new Set([register.active.id, ...register.parked.map(sale => sale.id)]);
-      for (const sale of [record.active, ...record.parked]) {
-        if (!sale.entries.length || pastSales.has(sale.id) || resumed.has(sale.id)) continue;
-        resumed.add(sale.id);
-        if (!register.active.entries.length) register.active = sale;
-        else register.parked.push(sale);
-      }
-      register.version++;
-      shopStore.put(register);
+      if (record.key !== "register" && !knownShop.has(record.key)) shopStore.add(record);
+    }
+    const current = knownShop.get("register");
+    const incoming = backup.shop.find(record => record.key === "register");
+    if (current || incoming) {
+      shopStore.put(mergeRegister(current, incoming, [...knownReceipts.values()], newSale));
     }
   });
 }

@@ -1,6 +1,6 @@
-const cacheName = "dukkan-app-2026-12-04-2";
+const cacheName = "dukkan-app-2026-12-18-1";
 const relativeFiles = [
-  "index.html", "styles.css", "app.js", "data.js", "ledger.js", "backup.js", "scanner.js", "decoder-worker.js",
+  "index.html", "styles.css", "app.js", "data.js", "ledger.js", "backup.js", "restore.js", "scanner.js", "decoder-worker.js",
   "barcode-number.js",
   "audio/store-scanner-beep-sound-effect.mp3",
   "app.webmanifest", "favicon.svg", "icon-192.png", "icon-512.png",

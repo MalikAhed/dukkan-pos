@@ -95,6 +95,7 @@ export function receiptAction(receipt, action, id, at, { replay = false } = {}) 
       if (!validMethod || !Number.isSafeInteger(value) || value <= 0 || state.balance <= 0 ||
           (method === "cash" && (status === "pending" || value > state.balance)) ||
           (!replay && status === "pending" && value > state.balance)) return { error: "amount" };
+      if (!replay && value > state.balance && !action.acceptExcess) return { error: "excess" };
       event = { kind, method, amount: value, status, reference: method === "cash" ? "" : reference };
       if (typeof action.repaymentId === "string" && /^[a-f0-9]{32}$/.test(action.repaymentId)) event.repaymentId = action.repaymentId;
       if (method === "cash" && Number.isSafeInteger(action.tendered) && action.tendered >= value) {

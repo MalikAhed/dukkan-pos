@@ -6,7 +6,30 @@ Dukkan turns a phone into an Arabic checkout system. Shopkeepers scan barcodes w
 
 [Open the HTTPS demo on your phone or computer](https://malikahed.github.io/dukkan-pos/).
 
-Run `npm start` and open http://localhost:4177. Node.js 20+ is required. The app includes the scanner and fonts locally.
+## Run and test
+
+Use Node.js 20+ and open http://127.0.0.1:4177 after starting the server. The repository includes the scanner, fonts and browser modules. There is no build or package installation step.
+
+```sh
+node --test
+npm start
+```
+
+The tests cover camera focus with simulated hardware, printed-digit fixtures, partial payments, transfer confirmation, returns, customer debt and backup conflicts. The Pages workflow runs them before deployment. Physical camera behavior still needs a phone check.
+
+## How checkout works
+
+- [Storage](dist/data.js) commits the receipt, customer and replacement basket together in IndexedDB. The register version prevents a second tab from checking out a stale basket.
+- [The ledger](dist/ledger.js) replays payments, returns and corrections in integer agorot. A transfer above the outstanding balance requires explicit confirmation. Dukkan records what the cashier confirms and has no connection to a payment provider.
+- [Backup restore](dist/restore.js) compares the original sale and shared ledger entries before extending a receipt. Matching drafts for completed sales are removed. Conflicting changes stop the import and leave local records intact.
+- [The interface](dist/app.js) builds the product and receipt tables when opened, 50 rows at a time. Searches and payment totals include all matching records. The current implementation still loads the full store into memory.
+- [The service worker](dist/sw.js) caches the app and scanner for offline use. Add new runtime files to its list and change the cache version when editing the app.
+
+## Try an offline sale
+
+Use a fresh browser profile for sample data. Open the app online once, switch offline, then reload. Add a manual item for ₪2.50, choose a test customer and enter a ₪3 digital transfer. The additional ₪0.50 should require a separate confirmation. Change the amount back to ₪2.50 and record it. Reload offline and check the paid receipts tab.
+
+## Shop guide
 
 - The camera preview opens in **البيع** and when **منتج جديد** opens barcode registration. Tap **قراءة الباركود** to read one barcode. Enter the name and price in shekels for a new product. The browser may ask for camera permission on the first visit.
 - Read the barcode symbol inside the guide or search by product name. Tap the switch-camera icon inside the preview when the browser exposes more than one camera. Barcode scanning runs on the device and works offline.
